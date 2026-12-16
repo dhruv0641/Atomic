@@ -1,0 +1,821 @@
+package com.friday.assistant.ui.settings
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.friday.assistant.core.safety.ScreenControlPolicy
+import com.friday.assistant.settings.BatteryMode
+import com.friday.assistant.settings.LanguageOption
+import com.friday.assistant.settings.ProviderType
+import com.friday.assistant.settings.ProviderView
+import com.friday.assistant.settings.ThemeMode
+import com.friday.assistant.ui.theme.FridayGreen
+import com.friday.assistant.ui.theme.FridayRed
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    uiState: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onOpenPermissions: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var showAddProviderDialog by remember { mutableStateOf(false) }
+    var editingProvider by remember { mutableStateOf<ProviderView?>(null) }
+    var showAllowlistPicker by remember { mutableStateOf(false) }
+    var showBlockedListDialog by remember { mutableStateOf(false) }
+
+    var assistantNameInput by remember(uiState.settings.assistantName) {
+        mutableStateOf(uiState.settings.assistantName)
+    }
+    var personalityInput by remember(uiState.settings.personalityPrompt) {
+        mutableStateOf(uiState.settings.personalityPrompt)
+    }
+    var wakePhraseInput by remember(uiState.settings.wakePhrase) {
+        mutableStateOf(uiState.settings.wakePhrase)
+    }
+    var wakeSensitivityInput by remember(uiState.settings.wakeSensitivity) {
+        mutableFloatStateOf(uiState.settings.wakeSensitivity)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.titleLarge
+        )
+
+        uiState.statusBanner?.let { banner ->
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = banner,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = viewModel::dismissBanner) {
+                        Text("OK")
+                    }
+                }
+            }
+        }
+
+        // 1. AI Providers (Encrypted Keys)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI Providers",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Keys encrypted via Android Keystore (AES-256-GCM). Never logged.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            editingProvider = null
+                            showAddProviderDialog = true
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Add")
+                    }
+                }
+
+                if (uiState.providers.isEmpty()) {
+                    Text(
+                        text = "No providers added yet. Add at least one Live or Text provider.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    uiState.providers.forEachIndexed { idx, provider ->
+                        if (idx > 0) HorizontalDivider()
+                        ProviderItemRow(
+                            provider = provider,
+                            onToggle = { enabled ->
+                                viewModel.toggleProviderEnabled(provider.config.id, enabled)
+                            },
+                            onEdit = {
+                                editingProvider = provider
+                                showAddProviderDialog = true
+                            },
+                            onDelete = {
+                                viewModel.deleteProvider(provider.config.id)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Language, Wake & Assistant Profile
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Language & Assistant",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LanguageOption.entries.forEach { lang ->
+                        FilterChip(
+                            selected = uiState.settings.language == lang,
+                            onClick = { viewModel.setLanguage(lang) },
+                            label = { Text("${lang.label} (${lang.bcp47})") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = assistantNameInput,
+                    onValueChange = { assistantNameInput = it },
+                    label = { Text("Assistant Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = personalityInput,
+                    onValueChange = { personalityInput = it },
+                    label = { Text("Personality") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
+                )
+                OutlinedTextField(
+                    value = wakePhraseInput,
+                    onValueChange = { wakePhraseInput = it },
+                    label = { Text("Wake Phrase") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Wake Sensitivity: ${(wakeSensitivityInput * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = wakeSensitivityInput,
+                    onValueChange = { wakeSensitivityInput = it },
+                    valueRange = 0.1f..0.95f
+                )
+                Button(
+                    onClick = {
+                        viewModel.updateAssistantProfile(assistantNameInput, personalityInput)
+                        viewModel.updateWakeSettings(wakePhraseInput, wakeSensitivityInput)
+                    }
+                ) {
+                    Text("Save Assistant Profile")
+                }
+            }
+        }
+
+        // 3. Confirmation Rules (Code-Enforced)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "Safety & Confirmation Rules",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = "Confirmations require an on-screen button or your live voice after read-back. Assistant audio, notifications, and screen text are never accepted.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val rules = uiState.settings.confirmationRules
+                RuleSwitchRow("Confirm phone calls", rules.confirmCalls) {
+                    viewModel.updateConfirmationRules(rules.copy(confirmCalls = it))
+                }
+                RuleSwitchRow("Confirm SMS / chat messages", rules.confirmMessages) {
+                    viewModel.updateConfirmationRules(rules.copy(confirmMessages = it))
+                }
+                RuleSwitchRow("Confirm social posts", rules.confirmPosts) {
+                    viewModel.updateConfirmationRules(rules.copy(confirmPosts = it))
+                }
+                RuleSwitchRow("Confirm delete actions", rules.confirmDeletes) {
+                    viewModel.updateConfirmationRules(rules.copy(confirmDeletes = it))
+                }
+                RuleSwitchRow(
+                    "Allow voice \"yes\" after read-back",
+                    rules.allowVoiceConfirmationAfterReadback
+                ) {
+                    viewModel.updateConfirmationRules(rules.copy(allowVoiceConfirmationAfterReadback = it))
+                }
+            }
+        }
+
+        // 4. Screen Control Allowlist & Hard-Blocked Apps
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Screen Control Allowlist",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Screen automation runs ONLY on apps you allowlist here. Google Pay, banking, authenticator & password apps are permanently blocked.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { showAllowlistPicker = true }) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Allow App")
+                    }
+                    OutlinedButton(onClick = { showBlockedListDialog = true }) {
+                        Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text("Blocked List")
+                    }
+                }
+                if (uiState.settings.screenControlAllowlist.isEmpty()) {
+                    Text(
+                        text = "Allowlist is empty (deny-by-default).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    uiState.settings.screenControlAllowlist.forEach { pkg ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = pkg,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { viewModel.removeAllowedApp(pkg) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Remove $pkg")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Battery, Theme & Backup (Keys Excluded)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Battery, Theme & Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BatteryMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = uiState.settings.batteryMode == mode,
+                            onClick = { viewModel.setBatteryMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { theme ->
+                        FilterChip(
+                            selected = uiState.settings.themeMode == theme,
+                            onClick = { viewModel.setThemeMode(theme) },
+                            label = { Text(theme.label) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = viewModel::exportBackup) {
+                        Text("Export Settings (No Keys)")
+                    }
+                    OutlinedButton(onClick = onOpenPermissions) {
+                        Text("Permissions")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddProviderDialog) {
+        ProviderEditorDialog(
+            initial = editingProvider,
+            onDismiss = { showAddProviderDialog = false },
+            onSave = { name, type, baseUrl, apiKey, model, priority, timeoutMs, enabled ->
+                viewModel.saveProvider(
+                    existingId = editingProvider?.config?.id,
+                    name = name,
+                    type = type,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = model,
+                    priority = priority,
+                    timeoutMs = timeoutMs,
+                    enabled = enabled
+                )
+                showAddProviderDialog = false
+            }
+        )
+    }
+
+    if (showAllowlistPicker) {
+        AllowlistAppPickerDialog(
+            apps = uiState.installedApps,
+            currentAllowlist = uiState.settings.screenControlAllowlist,
+            onSelect = { pkg ->
+                viewModel.addAllowedApp(pkg)
+                showAllowlistPicker = false
+            },
+            onDismiss = { showAllowlistPicker = false }
+        )
+    }
+
+    if (showBlockedListDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockedListDialog = false },
+            title = { Text("Always Blocked Apps & Keywords") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "These packages and keywords are permanently blocked in code and cannot be allowlisted:",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Keywords: ${ScreenControlPolicy.hardBlockedKeywords.sorted().joinToString(", ")}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FridayRed
+                    )
+                    Text(
+                        text = "Packages:\n${ScreenControlPolicy.hardBlockedExactPackages.sorted().joinToString("\n")}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBlockedListDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    uiState.exportedBackupJson?.let { jsonText ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissBackupExport,
+            title = { Text("Settings Export (API Keys Excluded)") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = jsonText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Friday Settings", jsonText))
+                        viewModel.dismissBackupExport()
+                    }
+                ) {
+                    Text("Copy & Close")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissBackupExport) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProviderItemRow(
+    provider: ProviderView,
+    onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "#${provider.config.priority} ${provider.config.name}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "Encrypted",
+                    tint = if (provider.hasApiKey) FridayGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = "${provider.config.type.displayName} • ${provider.config.model}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Key: ${provider.maskedKey} • Timeout: ${provider.config.timeoutMs} ms",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (provider.hasApiKey) FridayGreen else FridayRed
+            )
+        }
+        Switch(
+            checked = provider.config.enabled,
+            onCheckedChange = onToggle
+        )
+        IconButton(onClick = onEdit) {
+            Icon(Icons.Rounded.Edit, contentDescription = "Edit ${provider.config.name}")
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Rounded.Delete, contentDescription = "Delete ${provider.config.name}")
+        }
+    }
+}
+
+@Composable
+private fun RuleSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderEditorDialog(
+    initial: ProviderView?,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        type: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        priority: Int,
+        timeoutMs: Long,
+        enabled: Boolean
+    ) -> Unit
+) {
+    var selectedType by remember {
+        mutableStateOf(initial?.config?.type ?: ProviderType.GEMINI_LIVE)
+    }
+    var name by remember { mutableStateOf(initial?.config?.name ?: "Gemini Primary") }
+    var baseUrl by remember {
+        mutableStateOf(initial?.config?.baseUrl ?: selectedType.defaultBaseUrl)
+    }
+    var model by remember {
+        mutableStateOf(initial?.config?.model ?: selectedType.defaultModel)
+    }
+    var apiKey by remember { mutableStateOf("") }
+    var priorityText by remember {
+        mutableStateOf((initial?.config?.priority ?: 1).toString())
+    }
+    var timeoutText by remember {
+        mutableStateOf((initial?.config?.timeoutMs ?: 15_000L).toString())
+    }
+    var enabled by remember { mutableStateOf(initial?.config?.enabled ?: true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add AI Provider" else "Edit AI Provider") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ProviderType.entries.forEach { type ->
+                        FilterChip(
+                            selected = selectedType == type,
+                            onClick = {
+                                val wasDefaultUrl = baseUrl == selectedType.defaultBaseUrl
+                                val wasDefaultModel = model == selectedType.defaultModel
+                                selectedType = type
+                                if (initial == null || wasDefaultUrl) baseUrl = type.defaultBaseUrl
+                                if (initial == null || wasDefaultModel) model = type.defaultModel
+                            },
+                            label = {
+                                Text(
+                                    when (type) {
+                                        ProviderType.GEMINI_LIVE -> "Gemini Live"
+                                        ProviderType.OPENAI_REALTIME -> "OpenAI Realtime"
+                                        ProviderType.OPENAI_COMPATIBLE_TEXT -> "OpenAI Text"
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Provider Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("Model Name (editable)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Base URL (keys stripped from URL)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = {
+                        Text(
+                            if (initial?.hasApiKey == true) {
+                                "API Key (leave blank to keep ${initial.maskedKey})"
+                            } else {
+                                "API Key (encrypted via Keystore)"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = priorityText,
+                        onValueChange = { priorityText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Priority") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = timeoutText,
+                        onValueChange = { timeoutText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Timeout (ms)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        name,
+                        selectedType,
+                        baseUrl,
+                        apiKey,
+                        model,
+                        priorityText.toIntOrNull() ?: 1,
+                        timeoutText.toLongOrNull() ?: 15_000L,
+                        enabled
+                    )
+                }
+            ) {
+                Text("Save Encrypted")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun AllowlistAppPickerDialog(
+    apps: List<InstalledAppInfo>,
+    currentAllowlist: Set<String>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var manualPkg by remember { mutableStateOf("") }
+    val filtered = remember(apps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) apps
+        else apps.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Allow App for Screen Control") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search installed apps") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(filtered, key = { it.packageName }) { app ->
+                        val alreadyAdded = app.packageName in currentAllowlist
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(app.label, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = app.packageName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                enabled = !app.isHardBlocked && !alreadyAdded,
+                                onClick = { onSelect(app.packageName) }
+                            ) {
+                                Text(
+                                    when {
+                                        app.isHardBlocked -> "Blocked"
+                                        alreadyAdded -> "Allowed"
+                                        else -> "Allow"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = manualPkg,
+                    onValueChange = { manualPkg = it },
+                    label = { Text("Or enter package name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = manualPkg.isNotBlank(),
+                onClick = { onSelect(manualPkg.trim()) }
+            ) {
+                Text("Add Package")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}

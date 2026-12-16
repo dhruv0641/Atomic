@@ -22,5 +22,14 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Atom"
+rootProject.name = "Friday"
 include(":app")
+include(":core")
+include(":settings")
+include(":memory")
+include(":wake")
+include(":voice")
+include(":providers")
+include(":tools")
+include(":automation")
+include(":plugins")
