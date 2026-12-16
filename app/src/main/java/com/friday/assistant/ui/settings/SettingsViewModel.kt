@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.friday.assistant.core.safety.ScreenControlPolicy
+import com.friday.assistant.providers.ProviderConnectionTester
+import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BackupExporter
 import com.friday.assistant.settings.BatteryMode
 import com.friday.assistant.settings.ConfirmationRules
@@ -22,9 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -40,8 +42,18 @@ data class SettingsUiState(
     val settings: FridaySettings = FridaySettings(),
     val providers: List<ProviderView> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
+    val testingProviderIds: Set<String> = emptySet(),
+    val providerTestResults: Map<String, ProviderTestResult> = emptyMap(),
     val statusBanner: String? = null,
     val exportedBackupJson: String? = null
+)
+
+private data class SettingsAuxState(
+    val apps: List<InstalledAppInfo>,
+    val testingIds: Set<String>,
+    val testResults: Map<String, ProviderTestResult>,
+    val banner: String?,
+    val backupJson: String?
 )
 
 @HiltViewModel
@@ -49,26 +61,45 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsRepository: SettingsRepository,
     private val providerRepository: ProviderRepository,
+    private val providerConnectionTester: ProviderConnectionTester,
     private val backupExporter: BackupExporter
 ) : ViewModel() {
 
     private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    private val testingProviderIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val providerTestResultsFlow = MutableStateFlow<Map<String, ProviderTestResult>>(emptyMap())
     private val statusBannerFlow = MutableStateFlow<String?>(null)
     private val exportedBackupJsonFlow = MutableStateFlow<String?>(null)
+
+    private val auxStateFlow = combine(
+        installedAppsFlow,
+        testingProviderIdsFlow,
+        providerTestResultsFlow,
+        statusBannerFlow,
+        exportedBackupJsonFlow
+    ) { apps, testingIds, testResults, banner, backupJson ->
+        SettingsAuxState(
+            apps = apps,
+            testingIds = testingIds,
+            testResults = testResults,
+            banner = banner,
+            backupJson = backupJson
+        )
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settings,
         providerRepository.providers,
-        installedAppsFlow,
-        statusBannerFlow,
-        exportedBackupJsonFlow
-    ) { settings, providers, apps, banner, backupJson ->
+        auxStateFlow
+    ) { settings, providers, aux ->
         SettingsUiState(
             settings = settings,
             providers = providers,
-            installedApps = apps,
-            statusBanner = banner,
-            exportedBackupJson = backupJson
+            installedApps = aux.apps,
+            testingProviderIds = aux.testingIds,
+            providerTestResults = aux.testResults,
+            statusBanner = aux.banner,
+            exportedBackupJson = aux.backupJson
         )
     }.stateIn(
         scope = viewModelScope,
@@ -130,7 +161,27 @@ class SettingsViewModel @Inject constructor(
                 enabled = enabled
             )
             providerRepository.saveProvider(config, apiKey.takeIf { it.isNotBlank() })
+            providerTestResultsFlow.update { it - config.id }
             statusBannerFlow.value = "Saved ${config.name} (API key encrypted in Android Keystore)."
+        }
+    }
+
+    fun testProvider(provider: ProviderView) {
+        val id = provider.config.id
+        if (id in testingProviderIdsFlow.value) return
+        viewModelScope.launch {
+            testingProviderIdsFlow.update { it + id }
+            try {
+                val result = providerConnectionTester.testProvider(provider.config)
+                providerTestResultsFlow.update { it + (id to result) }
+                statusBannerFlow.value = if (result.success) {
+                    "${result.providerName}: ${result.detail}"
+                } else {
+                    "${result.providerName} test failed: ${result.detail}"
+                }
+            } finally {
+                testingProviderIdsFlow.update { it - id }
+            }
         }
     }
 
@@ -143,6 +194,7 @@ class SettingsViewModel @Inject constructor(
     fun deleteProvider(providerId: String) {
         viewModelScope.launch {
             providerRepository.deleteProvider(providerId)
+            providerTestResultsFlow.update { it - providerId }
             statusBannerFlow.value = "Provider deleted and key removed from Keystore vault."
         }
     }

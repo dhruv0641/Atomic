@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase S Complete — Proceeding to Phase 2 (Providers & Push-to-Talk).
+**Current Milestone:** Phase 2 Complete — Proceeding to Phase 3 (Fast-Path Router, Core Tools, Calls & Confirmation Gate).
 
 ---
 
@@ -12,9 +12,9 @@
 | :--- | :--- | :--- | :--- |
 | **Baseline** | Untouched Atom project + `.gitignore` | Passed | `252d782` |
 | **P1** | 10 modules, Hilt, Compose M3 UI, Keystore AES-256-GCM vault, SQLCipher DB, safety policies | Passed | `23f747e` |
-| **S** | Throwaway spikes: screen-off wake word + battery, mic handover & `en-IN`/`hi-IN`/`gu-IN` on-device ASR, AEC + barge-in | Passed | Pending commit |
-| **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | In Progress | — |
-| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Pending | — |
+| **S** | Throwaway spikes: screen-off wake word + battery, mic handover & `en-IN`/`hi-IN`/`gu-IN` on-device ASR, AEC + barge-in | Passed | `28c052f` |
+| **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | Passed | Pending commit |
+| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | In Progress | — |
 | **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Pending | — |
 | **P5** | Encrypted memory + Private Mode | Pending | — |
 | **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Pending | — |
@@ -70,11 +70,24 @@
 
 ---
 
+### Phase 2 (Providers, Push-to-Talk, Failover & Audio Pipeline)
+- **Unit tests (`30 passed, 0 failed`):** Added 9 `:providers` tests (`PcmResamplerTest`, `GeminiLiveCodecTest`, `OpenAiRealtimeCodecTest`, `FailoverAndTesterTest`) covering PCM16 resampling, Gemini Live setup/audio/resumption/GoAway/toolCall codecs, OpenAI Realtime GA `session.update` + `output_modalities=["audio"]` + transcription fallback, same-provider resumption, cross-provider failover, and live connection testing.
+- **Instrumented suite `Phase2ProvidersVoiceInstrumentedTest` (`3 passed, 0 failed` on OnePlus 12):**
+  1. `deviceKeystoreTesterAndFailoverWorkOverLoopback`: Keystore-encrypted `ProviderConnectionTester` against loopback Gemini WS + automatic 503 failover to loopback OpenAI Realtime with audio + transcript delivery.
+  2. `ttsEngineInitializesAndStopsCleanlyOnDevice`: Android `TextToSpeech` initialization with `USAGE_VOICE_COMMUNICATION` and clean `stop()`.
+  3. `voiceControllerPlaysResampledAudioAndRestoresAudioMode`: Full `VoiceConversationController` turn over loopback Gemini WS delivering 24kHz PCM -> `PcmResampler` 16kHz -> `AudioTrack` (`sampleRate=16000`, `MODE_IN_COMMUNICATION` -> restored to `MODE_NORMAL`, **0 `AudioTrack: restartIfDisabled` underrun warnings**).
+- **Live OnePlus 12 provider verification (`Gemini Primary`, `gemini-4-live`):**
+  - Settings **Test** button succeeded (`1292 ms`), `0` API keys or `?key=` URLs logged (`endpoint=[REDACTED_WS_URL]`).
+  - Live text prompt `"Hello"` returned `"Hello. How can I help you today?"` with **`509 ms`** first-audio latency.
+  - Note: After live `"Hello"` revealed an `AudioTrack` 24kHz vs 16kHz + eager-`play()` underrun AEC desync, `VoiceConversationController` was updated to match `16_000 Hz` output and lazy `track.play()` / drained `track.pause() + flush()`; verified clean in instrumented `AudioTrack` logs (physical spoken barge-in on the updated `16kHz` track awaits manual re-test in `MANUAL_TESTS.md`).
+
+---
+
 ## Failed Tests
-- None (earlier `spike3` failures exposed missing `MODIFY_AUDIO_SETTINGS` permission and active telephony call `MODE_IN_CALL`, both fixed and verified).
+- None.
 
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken barge-in, incoming telephony call preemption.
-- **Phases P2–P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption.
+- **Phases P3–P8:** Not yet implemented or tested.

@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.friday.assistant.ui.history.HistoryScreen
 import com.friday.assistant.ui.history.HistoryViewModel
 import com.friday.assistant.ui.home.HomeScreen
+import com.friday.assistant.ui.home.HomeViewModel
 import com.friday.assistant.ui.memory.MemoryScreen
 import com.friday.assistant.ui.onboarding.PermissionsOnboardingScreen
 import com.friday.assistant.ui.plugins.PluginsScreen
@@ -58,10 +59,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun FridayRoot(
+    homeViewModel: HomeViewModel = hiltViewModel(),
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     historyViewModel: HistoryViewModel = hiltViewModel()
 ) {
     val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val conversationState by homeViewModel.conversationState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(FridayTab.HOME) }
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
 
@@ -96,6 +99,16 @@ private fun FridayRoot(
                 when (currentTab) {
                     FridayTab.HOME -> HomeScreen(
                         uiState = uiState,
+                        conversationState = conversationState,
+                        onPushToTalkStart = homeViewModel::onPushToTalkStart,
+                        onPushToTalkStop = homeViewModel::onPushToTalkStop,
+                        onToggleTapToTalk = homeViewModel::onToggleTapToTalk,
+                        onSendTextPrompt = homeViewModel::onSendTextPrompt,
+                        onInterrupt = homeViewModel::onInterrupt,
+                        onEndSession = homeViewModel::onEndSession,
+                        onClearTranscript = homeViewModel::onClearTranscript,
+                        onDismissError = homeViewModel::onDismissError,
+                        onDismissFailover = homeViewModel::onDismissFailover,
                         onOpenSettings = { currentTab = FridayTab.SETTINGS },
                         onOpenPermissions = { showOnboarding = true },
                         modifier = contentModifier

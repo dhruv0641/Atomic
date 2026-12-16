@@ -21,6 +21,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":settings"))
     implementation(project(":wake"))
     implementation(project(":providers"))
 

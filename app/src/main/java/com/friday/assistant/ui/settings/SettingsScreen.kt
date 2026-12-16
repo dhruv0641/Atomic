@@ -22,14 +22,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +60,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.friday.assistant.core.safety.ScreenControlPolicy
+import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BatteryMode
 import com.friday.assistant.settings.LanguageOption
 import com.friday.assistant.settings.ProviderType
@@ -178,6 +183,9 @@ fun SettingsScreen(
                         if (idx > 0) HorizontalDivider()
                         ProviderItemRow(
                             provider = provider,
+                            isTesting = provider.config.id in uiState.testingProviderIds,
+                            testResult = uiState.providerTestResults[provider.config.id],
+                            onTest = { viewModel.testProvider(provider) },
                             onToggle = { enabled ->
                                 viewModel.toggleProviderEnabled(provider.config.id, enabled)
                             },
@@ -518,52 +526,107 @@ fun SettingsScreen(
 @Composable
 private fun ProviderItemRow(
     provider: ProviderView,
+    isTesting: Boolean,
+    testResult: ProviderTestResult?,
+    onTest: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "#${provider.config.priority} ${provider.config.name}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Encrypted",
+                        tint = if (provider.hasApiKey) FridayGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = "${provider.config.type.displayName} • ${provider.config.model}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Key: ${provider.maskedKey} • Timeout: ${provider.config.timeoutMs} ms",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (provider.hasApiKey) FridayGreen else FridayRed
+                )
+            }
+            Switch(
+                checked = provider.config.enabled,
+                onCheckedChange = onToggle
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            OutlinedButton(
+                onClick = onTest,
+                enabled = !isTesting
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Testing...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.NetworkCheck,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Test")
+                }
+            }
+            Row {
+                IconButton(onClick = onEdit) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Edit ${provider.config.name}")
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete ${provider.config.name}")
+                }
+            }
+        }
+        testResult?.let { res ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "#${provider.config.priority} ${provider.config.name}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
                 Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = "Encrypted",
-                    tint = if (provider.hasApiKey) FridayGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp)
+                    imageVector = if (res.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = if (res.success) FridayGreen else FridayRed,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = res.detail,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (res.success) FridayGreen else FridayRed
                 )
             }
-            Text(
-                text = "${provider.config.type.displayName} • ${provider.config.model}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "Key: ${provider.maskedKey} • Timeout: ${provider.config.timeoutMs} ms",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (provider.hasApiKey) FridayGreen else FridayRed
-            )
-        }
-        Switch(
-            checked = provider.config.enabled,
-            onCheckedChange = onToggle
-        )
-        IconButton(onClick = onEdit) {
-            Icon(Icons.Rounded.Edit, contentDescription = "Edit ${provider.config.name}")
-        }
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Rounded.Delete, contentDescription = "Delete ${provider.config.name}")
         }
     }
 }
