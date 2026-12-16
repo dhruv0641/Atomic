@@ -1,0 +1,80 @@
+# Friday Assistant — Build & Verification Progress
+
+**Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
+**Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
+**Current Milestone:** Phase S Complete — Proceeding to Phase 2 (Providers & Push-to-Talk).
+
+---
+
+## Phase Status Summary
+
+| Phase | Scope | Status | Commit |
+| :--- | :--- | :--- | :--- |
+| **Baseline** | Untouched Atom project + `.gitignore` | Passed | `252d782` |
+| **P1** | 10 modules, Hilt, Compose M3 UI, Keystore AES-256-GCM vault, SQLCipher DB, safety policies | Passed | `23f747e` |
+| **S** | Throwaway spikes: screen-off wake word + battery, mic handover & `en-IN`/`hi-IN`/`gu-IN` on-device ASR, AEC + barge-in | Passed | Pending commit |
+| **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | In Progress | — |
+| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Pending | — |
+| **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Pending | — |
+| **P5** | Encrypted memory + Private Mode | Pending | — |
+| **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Pending | — |
+| **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Pending | — |
+| **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery test, signed release APK, README | Pending | — |
+
+---
+
+## Passed Tests
+
+### Phase 1
+- **Unit tests (`17 passed, 0 failed`):** `:app` (1), `:core` (13), `:memory` (1), `:settings` (2) via `clean testDebugUnitTest assembleDebug`.
+- **Instrumented tests (`3 passed, 0 failed` on OnePlus 12):** `FridayPersistenceInstrumentedTest` (`appPackageAndAllowBackupDisabledAreConfigured`, `twoProvidersWithHardwareKeystoreEncryptionSurviveRepositoryReload`, `sqlCipherDatabaseEncryptsAuditLogWithKeystorePassphrase`).
+- **Live device verification:** Two providers saved via Settings UI, SQLCipher `History & Audit Log` populated, survived `am force-stop`, ciphertext verified via `run-as`, `0` secrets/WS URLs in logcat.
+
+### Phase S (Hardware Spikes on OnePlus 12)
+- **Unit tests (`21 passed, 0 failed`):** Added 4 `:wake` unit tests (`PcmAudioMathTest`).
+- **Instrumented suite `PhaseSSpikeInstrumentedTest` (`3 passed, 0 failed` on OnePlus 12):**
+  1. **Spike 1 Offline TTS + Silero VAD (`spike1_ttsHeyFridayTriggersAndNegativesDoNot`):**
+     - `sherpa-onnx` `2.0.4` + `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20` (Apache-2.0) + Silero VAD (`silero_vad.onnx`, MIT):
+       - `"Hey Friday"` (`en-IN` TTS) -> `[Hey_Friday]` (PASS)
+       - `"Hey Friday."` (`en-US` TTS) -> `[Hey_Friday]` (PASS)
+       - Negatives (`"Hello world"`, `"Set an alarm for seven AM"`, `"Good morning"`, silence) -> `0` false positives
+       - Silero VAD silence probability `0.0179`, speech `1.000`
+     - `kws-gigaspeech` BPE missed `en-IN` TTS -> removed unused assets/profile.
+  2. **Spike 1 Live Screen-Off FGS & OxygenOS 17 Battery Soak (on battery, `mWakefulness=Dozing`):**
+     - Continuous `FOREGROUND_SERVICE_TYPE_MICROPHONE` capture for **8m 15s (`495s`, `15,450` frames)**, including an uninterrupted **90s screen-off `Dozing` soak** (`frames=12630 -> 15450`, exact `470` frames per 15s = **0 dropped frames**, `isClientSilenced=false`, `0` false positives).
+     - Decode latency during `Dozing`: `p50 = 376–597 us`, `p95 = 27.7–50.7 ms`.
+     - CPU time during 90s `Dozing`: `36.01s` (`35.22s` user + `0.79s` sys) across `numThreads=2`.
+     - `dumpsys batterystats` screen-off FGS power delta over `+98.3s` (`0.0273 h`): `cpu:fgs = 0.663 mAh` (`~24.3 mAh/hr`), `audio:fgs = 1.476 mAh` (`~54.1 mAh/hr`), `wakelock:fgs = 0.146 mAh` (`~5.3 mAh/hr`) -> **~83.7 mAh/hr (~1.5–1.8%/hr)**.
+     - Finding: `AudioRecord` (`AudioIn`) automatically holds a partial wakelock while capturing; app-level `PARTIAL_WAKE_LOCK` is redundant, and `numThreads = 1` will be evaluated in P4/P8 to reduce battery further.
+  3. **Spike 2 Locales & Mic Handover (`spike2_checkOnDeviceLocalesAndMicHandover`):**
+     - On-device `AiAiSpeechRecognitionService` language support on OnePlus 12:
+       - `en-IN`: **`INSTALLED`** (offline ready immediately)
+       - `hi-IN`: **`SUPPORTED_DOWNLOADABLE`** (offline pack downloadable)
+       - `gu-IN`: **`UNSUPPORTED`** on-device (routes to cloud/provider path)
+       - `en-US`: **`SUPPORTED_DOWNLOADABLE`**
+     - Mic handover (`SherpaWakeWordEngine.stop()` -> `OnDevice SpeechRecognizer.onReadyForSpeech` on `en-IN`):
+       - `5/5` successes (`0` failures) across two runs:
+         - Run 1: `[388, 309, 366, 420, 367]` ms (`p50 = 367 ms`, `p95 = 420 ms`)
+         - Run 2: `[676, 674, 685, 850, 856]` ms (`p50 = 685 ms`, `p95 = 856 ms`)
+  4. **Spike 3 Speaker AEC, Barge-In & Mode Restore (`spike3_speakerAecAndModeRestore`):**
+     - Added `android.permission.MODIFY_AUDIO_SETTINGS` in `AndroidManifest.xml`.
+     - Observed on-device call protection: when `MODE_IN_CALL (2)` is active, OS blocks `MODE_IN_COMMUNICATION` and `CommunicationAudioProbe` refuses to enter call mode or play audio.
+     - When idle (`MODE_NORMAL = 0`):
+       - Mode transition: `0 -> 3 (MODE_IN_COMMUNICATION) -> 0` (restored cleanly, verified via `dumpsys audio`)
+       - Speaker routed: `true` (`CPH2573 (type=2)`)
+       - Hardware AEC: `aecAvailable = true`, `aecEnabled = true`
+       - Focus: `AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE` granted (`true`)
+       - Full-duplex mic: `isClientSilenced = false` during playback
+       - Post-convergence playback echo: `peakRms = -55.7 dBFS`, Silero VAD `mean = 0.011`, `max = 0.062`, `falseBargeIns = 0`
+       - Barge-in stop (`AudioTrack.pause() + flush()`): `3 ms`
+
+---
+
+## Failed Tests
+- None (earlier `spike3` failures exposed missing `MODIFY_AUDIO_SETTINGS` permission and active telephony call `MODE_IN_CALL`, both fixed and verified).
+
+---
+
+## Untested / Pending
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken barge-in, incoming telephony call preemption.
+- **Phases P2–P8:** Not yet implemented or tested.

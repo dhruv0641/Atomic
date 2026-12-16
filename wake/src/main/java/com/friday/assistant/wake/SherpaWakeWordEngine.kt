@@ -1,0 +1,382 @@
+package com.friday.assistant.wake
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
+import android.os.Process
+import android.os.SystemClock
+import com.friday.assistant.core.logging.SafeLog
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.KeywordSpotter
+import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executor
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.ceil
+import kotlin.math.log10
+import kotlin.math.sqrt
+
+enum class WakeModelProfile {
+    ZH_EN_PHONEME
+}
+
+data class WakeCaptureDiagnostics(
+    val isCapturing: Boolean = false,
+    val isClientSilenced: Boolean = false,
+    val framesProcessed: Long = 0L,
+    val rmsDbfs: Float = -90f,
+    val decodeP50Us: Long = 0L,
+    val decodeP95Us: Long = 0L,
+    val activeAudioDevice: String? = null,
+    val keywordsThreshold: Float = 0.25f,
+    val modelProfile: WakeModelProfile = WakeModelProfile.ZH_EN_PHONEME,
+    val lastError: String? = null
+)
+
+object PcmAudioMath {
+    fun pcm16ToFloat(pcm: ShortArray, count: Int = pcm.size): FloatArray {
+        val out = FloatArray(count)
+        for (i in 0 until count) {
+            out[i] = pcm[i] / 32768.0f
+        }
+        return out
+    }
+
+    fun computeRmsDbfs(pcm: ShortArray, count: Int = pcm.size): Float {
+        if (count <= 0) return -90f
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val s = pcm[i] / 32768.0
+            sumSq += s * s
+        }
+        val rms = sqrt(sumSq / count)
+        return if (rms <= 1e-6) -90f else (20.0 * log10(rms)).toFloat()
+    }
+
+    fun computeRmsDbfs(samples: FloatArray, count: Int = samples.size): Float {
+        if (count <= 0) return -90f
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val s = samples[i].toDouble()
+            sumSq += s * s
+        }
+        val rms = sqrt(sumSq / count)
+        return if (rms <= 1e-6) -90f else (20.0 * log10(rms)).toFloat()
+    }
+
+    fun sensitivityToThreshold(sensitivity: Float): Float {
+        val clamped = sensitivity.coerceIn(0f, 1f)
+        return (0.45f - clamped * 0.35f).coerceIn(0.10f, 0.45f)
+    }
+
+    fun percentile(values: List<Long>, p: Double): Long {
+        if (values.isEmpty()) return 0L
+        val sorted = values.sorted()
+        val idx = (ceil(p * sorted.size).toInt() - 1).coerceIn(0, sorted.lastIndex)
+        return sorted[idx]
+    }
+}
+
+@Singleton
+class SherpaWakeWordEngine @Inject constructor(
+    @ApplicationContext private val context: Context
+) : WakeWordEngine {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lifecycleMutex = Mutex()
+    private var captureJob: Job? = null
+
+    private val _detections = MutableSharedFlow<WakeDetectionEvent>(extraBufferCapacity = 16)
+    override val detections: Flow<WakeDetectionEvent> = _detections.asSharedFlow()
+
+    private val _diagnostics = MutableStateFlow(WakeCaptureDiagnostics())
+    val diagnostics: StateFlow<WakeCaptureDiagnostics> = _diagnostics.asStateFlow()
+
+    override suspend fun start(keyword: String, sensitivity: Float) {
+        lifecycleMutex.withLock {
+            if (captureJob?.isActive == true) {
+                return
+            }
+            val threshold = PcmAudioMath.sensitivityToThreshold(sensitivity)
+            _diagnostics.value = WakeCaptureDiagnostics(
+                isCapturing = true,
+                keywordsThreshold = threshold
+            )
+            captureJob = scope.launch {
+                runCaptureLoop(threshold)
+            }
+        }
+    }
+
+    override suspend fun stop() {
+        lifecycleMutex.withLock {
+            val job = captureJob
+            captureJob = null
+            if (job != null) {
+                job.cancelAndJoin()
+            }
+            _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
+        }
+    }
+
+    fun createSpotter(
+        keywordsThreshold: Float = 0.25f,
+        keywordsScore: Float = 1.5f
+    ): KeywordSpotter {
+        val transducer = OnlineTransducerModelConfig(
+            encoder = "$ZH_EN_DIR/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+            decoder = "$ZH_EN_DIR/decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+            joiner = "$ZH_EN_DIR/joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
+        )
+        val dir = ZH_EN_DIR
+        val config = KeywordSpotterConfig(
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+            modelConfig = OnlineModelConfig(
+                transducer = transducer,
+                tokens = "$dir/tokens.txt",
+                modelType = "zipformer2",
+                numThreads = 2
+            ),
+            maxActivePaths = 4,
+            keywordsFile = "$dir/keywords.txt",
+            keywordsScore = keywordsScore,
+            keywordsThreshold = keywordsThreshold,
+            numTrailingBlanks = 2
+        )
+        return KeywordSpotter(assetManager = context.assets, config = config)
+    }
+
+    suspend fun evaluatePcm16kHz(
+        samples: FloatArray,
+        keywordsThreshold: Float = 0.25f,
+        keywordsScore: Float = 1.5f
+    ): List<WakeDetectionEvent> = withContext(Dispatchers.Default) {
+        val spotter = createSpotter(keywordsThreshold, keywordsScore)
+        val stream = spotter.createStream()
+        val found = mutableListOf<WakeDetectionEvent>()
+        try {
+            val chunkSize = 1600 // 100 ms at 16 kHz
+            var offset = 0
+            while (offset < samples.size) {
+                val end = (offset + chunkSize).coerceAtMost(samples.size)
+                stream.acceptWaveform(samples.copyOfRange(offset, end), SAMPLE_RATE)
+                while (spotter.isReady(stream)) {
+                    spotter.decode(stream)
+                    val res = spotter.getResult(stream)
+                    if (res.keyword.isNotBlank()) {
+                        found += WakeDetectionEvent(
+                            keyword = res.keyword.trim(),
+                            confidence = 1.0f,
+                            detectedAtElapsedMs = SystemClock.elapsedRealtime()
+                        )
+                        spotter.reset(stream)
+                    }
+                }
+                offset = end
+            }
+            // Flush trailing context with 0.5s silence
+            stream.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
+            stream.inputFinished()
+            while (spotter.isReady(stream)) {
+                spotter.decode(stream)
+                val res = spotter.getResult(stream)
+                if (res.keyword.isNotBlank()) {
+                    found += WakeDetectionEvent(
+                        keyword = res.keyword.trim(),
+                        confidence = 1.0f,
+                        detectedAtElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                    spotter.reset(stream)
+                }
+            }
+        } finally {
+            stream.release()
+            spotter.release()
+        }
+        found
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runCaptureLoop(keywordsThreshold: Float) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        var spotter: KeywordSpotter? = null
+        var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+        var audioRecord: AudioRecord? = null
+        var recordingCallback: AudioManager.AudioRecordingCallback? = null
+
+        try {
+            spotter = createSpotter(keywordsThreshold = keywordsThreshold)
+            stream = spotter.createStream()
+
+            val minBufBytes = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBufBytes <= 0) {
+                throw IllegalStateException("AudioRecord.getMinBufferSize failed: $minBufBytes")
+            }
+            val bufferSizeBytes = (minBufBytes * 2).coerceAtLeast(CHUNK_SAMPLES * 2 * 4)
+
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build()
+
+            audioRecord = AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferSizeBytes)
+                .build()
+
+            if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                audioRecord.release()
+                audioRecord = AudioRecord.Builder()
+                    .setAudioSource(MediaRecorder.AudioSource.MIC)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(bufferSizeBytes)
+                    .build()
+            }
+            check(audioRecord.state == AudioRecord.STATE_INITIALIZED) {
+                "AudioRecord failed to initialize (state=${audioRecord.state})"
+            }
+
+            recordingCallback = object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                    val mine = configs.firstOrNull {
+                        it.clientAudioSessionId == audioRecord.audioSessionId
+                    } ?: return
+                    val silenced = mine.isClientSilenced
+                    val devName = mine.audioDevice?.let {
+                        "${it.productName} (type=${it.type})"
+                    }
+                    _diagnostics.value = _diagnostics.value.copy(
+                        isClientSilenced = silenced,
+                        activeAudioDevice = devName
+                    )
+                    if (silenced) {
+                        SafeLog.w(TAG, "AudioRecord client silenced by system capture policy")
+                    }
+                }
+            }
+            val directExecutor = Executor { it.run() }
+            audioRecord.registerAudioRecordingCallback(directExecutor, recordingCallback)
+
+            audioRecord.startRecording()
+            check(audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                "AudioRecord failed to start recording"
+            }
+
+            val pcmBuffer = ShortArray(CHUNK_SAMPLES)
+            val decodeTimingsUs = ArrayDeque<Long>(TIMING_WINDOW)
+            var framesProcessed = 0L
+            var lastDetectMs = 0L
+
+            while (currentCoroutineContext().isActive) {
+                val read = audioRecord.read(pcmBuffer, 0, pcmBuffer.size, AudioRecord.READ_BLOCKING)
+                if (read < 0) {
+                    SafeLog.w(TAG, "AudioRecord.read returned error=$read")
+                    _diagnostics.value = _diagnostics.value.copy(lastError = "AudioRecord.read=$read")
+                    break
+                }
+                if (read == 0) continue
+
+                val startNs = SystemClock.elapsedRealtimeNanos()
+                val floats = PcmAudioMath.pcm16ToFloat(pcmBuffer, read)
+                val rms = PcmAudioMath.computeRmsDbfs(pcmBuffer, read)
+
+                stream.acceptWaveform(floats, SAMPLE_RATE)
+                while (spotter.isReady(stream)) {
+                    spotter.decode(stream)
+                    val res = spotter.getResult(stream)
+                    if (res.keyword.isNotBlank()) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastDetectMs > COOLDOWN_MS) {
+                            lastDetectMs = now
+                            SafeLog.i(TAG, "Wake detected: ${res.keyword}")
+                            _detections.tryEmit(
+                                WakeDetectionEvent(
+                                    keyword = res.keyword.trim(),
+                                    confidence = 1.0f,
+                                    detectedAtElapsedMs = now
+                                )
+                            )
+                        }
+                        spotter.reset(stream)
+                    }
+                }
+
+                val elapsedUs = (SystemClock.elapsedRealtimeNanos() - startNs) / 1000L
+                if (decodeTimingsUs.size >= TIMING_WINDOW) decodeTimingsUs.removeFirst()
+                decodeTimingsUs.addLast(elapsedUs)
+                framesProcessed++
+
+                if (framesProcessed % 10L == 0L) {
+                    val timingsSnapshot = decodeTimingsUs.toList()
+                    _diagnostics.value = _diagnostics.value.copy(
+                        framesProcessed = framesProcessed,
+                        rmsDbfs = rms,
+                        decodeP50Us = PcmAudioMath.percentile(timingsSnapshot, 0.50),
+                        decodeP95Us = PcmAudioMath.percentile(timingsSnapshot, 0.95)
+                    )
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            SafeLog.e(TAG, "Wake capture failed", t)
+            _diagnostics.value = _diagnostics.value.copy(
+                isCapturing = false,
+                lastError = t.message ?: t::class.simpleName
+            )
+        } finally {
+            recordingCallback?.let { cb ->
+                runCatching { audioRecord?.unregisterAudioRecordingCallback(cb) }
+            }
+            runCatching {
+                if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    audioRecord.stop()
+                }
+            }
+            runCatching { audioRecord?.release() }
+            runCatching { stream?.release() }
+            runCatching { spotter?.release() }
+            _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
+        }
+    }
+
+    companion object {
+        private const val TAG = "SherpaWake"
+        private const val SAMPLE_RATE = 16_000
+        private const val CHUNK_SAMPLES = 512 // 32 ms
+        private const val COOLDOWN_MS = 1500L
+        private const val TIMING_WINDOW = 200
+        private const val ZH_EN_DIR = "sherpa/kws-zh-en"
+    }
+}
