@@ -20,7 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,7 +36,8 @@ private data class PermissionExplanation(
     val title: String,
     val phase: String,
     val reason: String,
-    val runtimePermission: String? = null
+    val runtimePermissions: List<String> = emptyList(),
+    val buttonLabel: String = "Grant Permission"
 )
 
 private val permissionCatalog = listOf(
@@ -44,17 +45,33 @@ private val permissionCatalog = listOf(
         title = "Microphone (RECORD_AUDIO)",
         phase = "Phase 2 & 4",
         reason = "Captures your voice for push-to-talk, on-device speech recognition, and on-device 'Hey Friday' wake detection. No audio leaves the phone before wake.",
-        runtimePermission = Manifest.permission.RECORD_AUDIO
+        runtimePermissions = listOf(Manifest.permission.RECORD_AUDIO),
+        buttonLabel = "Grant Microphone"
+    ),
+    PermissionExplanation(
+        title = "Notifications (POST_NOTIFICATIONS)",
+        phase = "Phase 3 & 4",
+        reason = "Shows local reminder alerts and the required foreground service notification during wake listening.",
+        runtimePermissions = listOf(Manifest.permission.POST_NOTIFICATIONS),
+        buttonLabel = "Grant Notifications"
     ),
     PermissionExplanation(
         title = "Contacts & Phone Calls",
         phase = "Phase 3",
-        reason = "Matches spoken contact names and places calls only after disambiguation and explicit confirmation."
+        reason = "Matches spoken contact names (with disambiguation) and places calls only after explicit read-back confirmation.",
+        runtimePermissions = listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE),
+        buttonLabel = "Grant Contacts & Calls"
     ),
     PermissionExplanation(
         title = "SMS & Calendar",
         phase = "Phase 3",
-        reason = "Reads upcoming events and prepares SMS drafts only after your explicit confirmation."
+        reason = "Reads upcoming events and sends SMS (or opens drafts) only after explicit confirmation.",
+        runtimePermissions = listOf(
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR
+        ),
+        buttonLabel = "Grant SMS & Calendar"
     ),
     PermissionExplanation(
         title = "Notification Access",
@@ -79,17 +96,12 @@ fun PermissionsOnboardingScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var micGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
+    var permissionRefreshTick by remember { mutableIntStateOf(0) }
 
-    val micLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        micGranted = granted
+    val multiLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permissionRefreshTick++
     }
 
     Column(
@@ -104,13 +116,20 @@ fun PermissionsOnboardingScreen(
             style = MaterialTheme.typography.headlineMedium
         )
         Text(
-            text = "Friday works even if you refuse any permission. Features tied to a refused permission stay disabled until you enable them.",
+            text = "Friday works even if you refuse any permission. Features tied to a refused permission stay disabled or fall back safely to drafts/dialer until you enable them.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        // Read tick so Compose refreshes badges after permission dialog returns
+        @Suppress("UNUSED_EXPRESSION")
+        permissionRefreshTick
+
         permissionCatalog.forEach { item ->
-            val isMic = item.runtimePermission == Manifest.permission.RECORD_AUDIO
+            val hasRuntime = item.runtimePermissions.isNotEmpty()
+            val allGranted = hasRuntime && item.runtimePermissions.all { perm ->
+                ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+            }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -132,12 +151,12 @@ fun PermissionsOnboardingScreen(
                         )
                         Text(
                             text = when {
-                                isMic && micGranted -> "Granted"
-                                isMic -> "Optional now"
+                                allGranted -> "Granted"
+                                hasRuntime -> "Optional (${item.phase})"
                                 else -> item.phase
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isMic && micGranted) FridayGreen else FridayAmber
+                            color = if (allGranted) FridayGreen else FridayAmber
                         )
                     }
                     Text(
@@ -145,11 +164,13 @@ fun PermissionsOnboardingScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (isMic && !micGranted) {
+                    if (hasRuntime && !allGranted) {
                         OutlinedButton(
-                            onClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                            onClick = {
+                                multiLauncher.launch(item.runtimePermissions.toTypedArray())
+                            }
                         ) {
-                            Text("Grant Microphone Now")
+                            Text(item.buttonLabel)
                         }
                     }
                 }

@@ -21,15 +21,26 @@ import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.logging.SafeLog
 import com.friday.assistant.core.metrics.LatencyStage
 import com.friday.assistant.core.metrics.LatencyTracker
+import com.friday.assistant.core.safety.ActionCategory
+import com.friday.assistant.core.safety.ConfirmationDecision
+import com.friday.assistant.core.safety.ConfirmationPolicy
+import com.friday.assistant.core.safety.ConfirmationRequest
+import com.friday.assistant.core.safety.ConfirmationSource
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.providers.FailoverProviderCoordinator
 import com.friday.assistant.providers.LiveSessionOptions
 import com.friday.assistant.providers.PcmResampler
 import com.friday.assistant.providers.ProviderEvent
+import com.friday.assistant.providers.ToolDeclaration
 import com.friday.assistant.settings.FridaySettings
 import com.friday.assistant.settings.ProviderRepository
 import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.SettingsRepository
+import com.friday.assistant.tools.FridayTool
+import com.friday.assistant.tools.ToolExecutionResult
+import com.friday.assistant.tools.ToolRegistry
+import com.friday.assistant.tools.router.FastPathMatch
+import com.friday.assistant.tools.router.FastPathRouter
 import com.friday.assistant.wake.PcmAudioMath
 import com.friday.assistant.wake.SherpaSileroVad
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -52,6 +63,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
@@ -68,6 +82,25 @@ data class ConversationMessage(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class PendingCandidateUi(
+    val id: String,
+    val displayTitle: String,
+    val subtitle: String,
+    val patchedArgs: JsonObject
+)
+
+data class PendingConfirmationUi(
+    val id: String,
+    val toolName: String,
+    val actionCategory: ActionCategory,
+    val riskLevel: RiskLevel,
+    val summary: String,
+    val readBackText: String,
+    val readBackCompleted: Boolean,
+    val awaitingVoice: Boolean,
+    val candidates: List<PendingCandidateUi> = emptyList()
+)
+
 data class ConversationUiState(
     val voiceState: VoiceState = VoiceState.IDLE,
     val isSessionActive: Boolean = false,
@@ -78,6 +111,8 @@ data class ConversationUiState(
     val failoverBanner: String? = null,
     val errorBanner: String? = null,
     val statusNote: String? = null,
+    val lastPathLabel: String? = null,
+    val pendingConfirmation: PendingConfirmationUi? = null,
     val messages: List<ConversationMessage> = emptyList(),
     val inputLevelDbfs: Float = -90f,
     val lastFirstAudioLatencyMs: Long? = null,
@@ -85,10 +120,11 @@ data class ConversationUiState(
 )
 
 /**
- * Orchestrates Phase 2 Push-to-Talk & text voice conversations with:
+ * Orchestrates Phase 2 & 3 Push-to-Talk, Two-Path Routing (Fast Path + Cloud Path),
+ * Tool Calling, and code-enforced Confirmation Gate:
  * - Warm WebSocket/REST session lifecycle (auto-disconnects at 90s idle < 120s Gemini limit)
- * - MODE_IN_COMMUNICATION + speaker/headset routing + AcousticEchoCanceler
- * - Silero VAD full-duplex speaker barge-in (threshold 0.65f, 2 consecutive frames)
+ * - MODE_IN_COMMUNICATION + speaker/headset routing + AcousticEchoCanceler (16kHz matched)
+ * - Silero VAD full-duplex speaker barge-in (threshold 0.70f, 3 consecutive frames)
  * - Automatic failover across Gemini Live, OpenAI Realtime, and OpenAI-compatible Text (+ ASR/TTS)
  */
 @Singleton
@@ -100,11 +136,19 @@ class VoiceConversationController @Inject constructor(
     private val sileroVad: SherpaSileroVad,
     private val liveAsrSession: LiveAsrSession,
     private val ttsSpeechEngine: TtsSpeechEngine,
+    private val toolRegistry: ToolRegistry,
     private val latencyTracker: LatencyTracker,
     private val auditLogger: AuditLogger
 ) {
+    private sealed interface GateDecision {
+        data class CandidateSelected(val candidate: PendingCandidateUi) : GateDecision
+        data class Confirmed(val source: ConfirmationSource, val spokenPhrase: String? = null) : GateDecision
+        data class Rejected(val reason: String) : GateDecision
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessionMutex = Mutex()
+    private val toolGateMutex = Mutex()
 
     private val _uiState = MutableStateFlow(ConversationUiState())
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
@@ -118,8 +162,12 @@ class VoiceConversationController @Inject constructor(
     private var playbackQueue = Channel<ByteArray>(Channel.UNLIMITED)
     private var audioTrackRef: AudioTrack? = null
     private var connectedSignal: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var activeGateDeferred: CompletableDeferred<GateDecision>? = null
 
     private val isPttStreaming = AtomicBoolean(false)
+    private val pttUsingAsr = AtomicBoolean(false)
+    private val micHeldByAsr = AtomicBoolean(false)
     private val serverTurnComplete = AtomicBoolean(false)
     private val ignoreCurrentTurnAudio = AtomicBoolean(false)
     private val pendingAudioChunks = AtomicInteger(0)
@@ -155,21 +203,22 @@ class VoiceConversationController @Inject constructor(
             interruptPlaybackInternal(notifyProvider = true)
         }
         ignoreCurrentTurnAudio.set(false)
-
-        val ready = ensureActiveSessionConnected()
-        if (!ready) return
-
         cancelIdleTimer()
-        val providerType = _uiState.value.activeProviderType
-        if (providerType == ProviderType.OPENAI_COMPATIBLE_TEXT) {
-            startTextProviderAsrTurn()
+
+        val useOnDeviceAsrFirst = !_uiState.value.isSessionActive ||
+            _uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT
+        if (useOnDeviceAsrFirst) {
+            pttUsingAsr.set(true)
+            startAsrTurn()
         } else {
+            pttUsingAsr.set(false)
             isPttStreaming.set(true)
             _uiState.update {
                 it.copy(
                     voiceState = VoiceState.LISTENING,
                     isPushToTalkActive = true,
                     errorBanner = null,
+                    lastPathLabel = "Cloud Path (Live)",
                     statusNote = "Listening (live audio)..."
                 )
             }
@@ -178,12 +227,12 @@ class VoiceConversationController @Inject constructor(
 
     suspend fun stopPushToTalk() {
         if (!_uiState.value.isPushToTalkActive) return
-        val providerType = _uiState.value.activeProviderType
+        val usedAsr = pttUsingAsr.get()
         isPttStreaming.set(false)
         endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
         firstResponseRecorded.set(false)
 
-        if (providerType == ProviderType.OPENAI_COMPATIBLE_TEXT) {
+        if (usedAsr) {
             _uiState.update {
                 it.copy(
                     isPushToTalkActive = false,
@@ -213,25 +262,58 @@ class VoiceConversationController @Inject constructor(
             interruptPlaybackInternal(notifyProvider = true)
         }
 
-        val ready = ensureActiveSessionConnected()
-        if (!ready) return
-
         cancelIdleTimer()
         ignoreCurrentTurnAudio.set(false)
         appendOrUpdateTranscript(isUser = true, delta = clean, isFinal = true, replaceStreaming = false)
         endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
         firstResponseRecorded.set(false)
+
+        val fastMatch = FastPathRouter.route(clean)
+        if (fastMatch != null) {
+            _uiState.update {
+                it.copy(
+                    voiceState = VoiceState.THINKING,
+                    errorBanner = null,
+                    lastPathLabel = "Fast Path • 0 cloud calls",
+                    statusNote = "Running locally: ${fastMatch.displaySummary}"
+                )
+            }
+            scope.launch {
+                executeFastPathMatch(fastMatch, speakSummary = false)
+            }
+            return
+        }
+
+        val ready = ensureActiveSessionConnected()
+        if (!ready) return
+
         _uiState.update {
             it.copy(
                 voiceState = VoiceState.THINKING,
                 errorBanner = null,
+                lastPathLabel = "Cloud Path",
                 statusNote = "Thinking..."
             )
         }
         coordinator.sendUserText(clean)
     }
 
+    fun selectConfirmationCandidate(candidateId: String) {
+        val pending = _uiState.value.pendingConfirmation ?: return
+        val candidate = pending.candidates.firstOrNull { it.id == candidateId } ?: return
+        activeGateDeferred?.complete(GateDecision.CandidateSelected(candidate))
+    }
+
+    fun confirmPendingAction() {
+        activeGateDeferred?.complete(GateDecision.Confirmed(ConfirmationSource.ON_SCREEN_BUTTON))
+    }
+
+    fun cancelPendingAction() {
+        activeGateDeferred?.complete(GateDecision.Rejected("Cancelled by user"))
+    }
+
     suspend fun interrupt() {
+        activeGateDeferred?.complete(GateDecision.Rejected("Interrupted"))
         interruptPlaybackInternal(notifyProvider = true)
         if (_uiState.value.isPushToTalkActive) {
             isPttStreaming.set(false)
@@ -241,6 +323,7 @@ class VoiceConversationController @Inject constructor(
             it.copy(
                 voiceState = VoiceState.IDLE,
                 isPushToTalkActive = false,
+                pendingConfirmation = null,
                 statusNote = "Interrupted"
             )
         }
@@ -248,6 +331,7 @@ class VoiceConversationController @Inject constructor(
     }
 
     suspend fun endSession() {
+        activeGateDeferred?.complete(GateDecision.Rejected("Session ended"))
         sessionMutex.withLock {
             endSessionLocked("Session ended")
         }
@@ -263,7 +347,13 @@ class VoiceConversationController @Inject constructor(
 
     fun clearTranscript() {
         coordinator.clearConversationHistory()
-        _uiState.update { it.copy(messages = emptyList(), lastFirstAudioLatencyMs = null) }
+        _uiState.update {
+            it.copy(
+                messages = emptyList(),
+                lastFirstAudioLatencyMs = null,
+                lastPathLabel = null
+            )
+        }
     }
 
     private suspend fun ensureActiveSessionConnected(): Boolean {
@@ -318,11 +408,19 @@ class VoiceConversationController @Inject constructor(
         settings: FridaySettings,
         readySignal: CompletableDeferred<Boolean>
     ) {
+        val toolDeclarations = toolRegistry.allTools().map { tool ->
+            ToolDeclaration(
+                name = tool.name,
+                description = tool.description,
+                parametersSchema = tool.jsonSchema
+            )
+        }
         val options = LiveSessionOptions(
             model = "",
             systemInstruction = buildSystemPrompt(settings),
             voiceName = settings.voiceName,
-            languageBcp47 = settings.language.bcp47
+            languageBcp47 = settings.language.bcp47,
+            tools = toolDeclarations
         )
 
         var modeListener: AudioManager.OnModeChangedListener? = null
@@ -567,13 +665,17 @@ class VoiceConversationController @Inject constructor(
             is ProviderEvent.Disconnected -> {
                 if (!readySignal.isCompleted) readySignal.complete(false)
             }
+            is ProviderEvent.ToolCallRequested -> {
+                scope.launch {
+                    handleCloudToolCall(event)
+                }
+            }
             is ProviderEvent.SessionResumptionUpdated,
-            is ProviderEvent.GoAwayReceived,
-            is ProviderEvent.ToolCallRequested -> Unit
+            is ProviderEvent.GoAwayReceived -> Unit
         }
     }
 
-    private fun startTextProviderAsrTurn() {
+    private fun startAsrTurn() {
         asrJob?.cancel()
         asrJob = scope.launch {
             val settings = settingsRepository.settings.first()
@@ -585,20 +687,26 @@ class VoiceConversationController @Inject constructor(
                     statusNote = "Listening (${settings.language.bcp47})..."
                 )
             }
-            val outcome = liveAsrSession.recognizeSingleTurn(
-                localeBcp47 = settings.language.bcp47,
-                onPartialResult = { partial ->
-                    appendOrUpdateTranscript(
-                        isUser = true,
-                        delta = partial,
-                        isFinal = false,
-                        replaceStreaming = true
-                    )
-                },
-                onRmsChangedDb = { rmsDb ->
-                    _uiState.update { it.copy(inputLevelDbfs = rmsDb.coerceIn(-90f, 0f)) }
-                }
-            )
+            val outcome = try {
+                micHeldByAsr.set(true)
+                delay(60L)
+                liveAsrSession.recognizeSingleTurn(
+                    localeBcp47 = settings.language.bcp47,
+                    onPartialResult = { partial ->
+                        appendOrUpdateTranscript(
+                            isUser = true,
+                            delta = partial,
+                            isFinal = false,
+                            replaceStreaming = true
+                        )
+                    },
+                    onRmsChangedDb = { rmsDb ->
+                        _uiState.update { it.copy(inputLevelDbfs = rmsDb.coerceIn(-90f, 0f)) }
+                    }
+                )
+            } finally {
+                micHeldByAsr.set(false)
+            }
             _uiState.update { it.copy(isPushToTalkActive = false, inputLevelDbfs = -90f) }
 
             val finalText = outcome.text?.trim().orEmpty()
@@ -611,13 +719,43 @@ class VoiceConversationController @Inject constructor(
                 )
                 endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
                 firstResponseRecorded.set(false)
+
+                val fastMatch = FastPathRouter.route(finalText)
+                if (fastMatch != null) {
+                    _uiState.update {
+                        it.copy(
+                            voiceState = VoiceState.THINKING,
+                            lastPathLabel = "Fast Path • 0 cloud calls",
+                            statusNote = "Fast path: ${fastMatch.displaySummary}"
+                        )
+                    }
+                    executeFastPathMatch(fastMatch, speakSummary = true)
+                    return@launch
+                }
+
+                val hasProviders = providerRepository.providerConfigs.first().any { it.enabled }
+                if (!hasProviders) {
+                    _uiState.update {
+                        it.copy(
+                            voiceState = VoiceState.IDLE,
+                            errorBanner = "No matching local command and no enabled AI provider in Settings.",
+                            statusNote = "Ready"
+                        )
+                    }
+                    return@launch
+                }
+
+                val connected = ensureActiveSessionConnected()
+                if (!connected) return@launch
+
                 _uiState.update {
                     it.copy(
                         voiceState = VoiceState.THINKING,
+                        lastPathLabel = "Cloud Path",
                         statusNote = if (outcome.usedOnDevice) {
-                            "On-device ASR -> ${it.activeProviderName ?: "Text API"}"
+                            "On-device ASR -> ${it.activeProviderName ?: "Cloud"}"
                         } else {
-                            "System ASR fallback -> ${it.activeProviderName ?: "Text API"}"
+                            "System ASR fallback -> ${it.activeProviderName ?: "Cloud"}"
                         }
                     )
                 }
@@ -630,9 +768,409 @@ class VoiceConversationController @Inject constructor(
                         statusNote = "Ready"
                     )
                 }
-                scheduleIdleDisconnect()
+                if (_uiState.value.isSessionActive) {
+                    scheduleIdleDisconnect()
+                }
             }
         }
+    }
+
+    private suspend fun handleCloudToolCall(call: ProviderEvent.ToolCallRequested) {
+        val tool = toolRegistry.findTool(call.name)
+        if (tool == null) {
+            val missingJson = buildJsonObject {
+                put("success", false)
+                put("error", "Tool '${call.name}' is not registered")
+            }.toString()
+            coordinator.sendToolResult(call.callId, missingJson)
+            return
+        }
+        val result = executeToolWithSafetyGate(
+            tool = tool,
+            initialArgs = call.arguments,
+            sourceLabel = "CLOUD_TOOL",
+            speakResult = false
+        )
+        coordinator.sendToolResult(call.callId, result.outputJson)
+    }
+
+    private suspend fun executeFastPathMatch(
+        match: FastPathMatch,
+        speakSummary: Boolean
+    ) {
+        val tool = toolRegistry.findTool(match.toolName)
+        if (tool == null) {
+            _uiState.update {
+                it.copy(
+                    voiceState = VoiceState.IDLE,
+                    errorBanner = "Tool '${match.toolName}' unavailable.",
+                    statusNote = "Ready"
+                )
+            }
+            return
+        }
+        val result = executeToolWithSafetyGate(
+            tool = tool,
+            initialArgs = match.args,
+            sourceLabel = "FAST_PATH",
+            speakResult = speakSummary
+        )
+        val startMs = endOfSpeechElapsedMs.get()
+        if (startMs > 0L) {
+            val localMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            latencyTracker.record(LatencyStage.END_OF_SPEECH_TO_LOCAL_ACTION, localMs)
+            _uiState.update { it.copy(lastFirstAudioLatencyMs = localMs) }
+        }
+        if (_uiState.value.isSessionActive && _uiState.value.voiceState == VoiceState.IDLE) {
+            scheduleIdleDisconnect()
+        }
+        SafeLog.i(TAG, "Fast-path executed ${tool.name}: success=${result.success}")
+    }
+
+    private suspend fun executeToolWithSafetyGate(
+        tool: FridayTool,
+        initialArgs: JsonObject,
+        sourceLabel: String,
+        speakResult: Boolean
+    ): ToolExecutionResult = toolGateMutex.withLock {
+        val settings = settingsRepository.settings.first()
+        var currentArgs = initialArgs
+        var prep = tool.prepare(currentArgs)
+
+        // Step 1: Contact / target disambiguation if multiple matches exist
+        if (!prep.readyToConfirmOrExecute && prep.candidates.isNotEmpty()) {
+            val candidateResult = awaitDisambiguationCandidate(tool, prep.confirmationSummary, prep.readBackPrompt, prep.candidates, settings)
+            if (candidateResult == null) {
+                auditLogger.log(
+                    AuditEvent(
+                        category = "TOOL",
+                        action = tool.name,
+                        summary = "Cancelled during disambiguation ($sourceLabel)",
+                        riskLevel = tool.riskLevel,
+                        outcome = "CANCELLED"
+                    )
+                )
+                appendOrUpdateTranscript(
+                    isUser = false,
+                    delta = "Cancelled ${tool.name}.",
+                    isFinal = true,
+                    replaceStreaming = false
+                )
+                _uiState.update { it.copy(voiceState = VoiceState.IDLE, pendingConfirmation = null, statusNote = "Cancelled") }
+                return@withLock ToolExecutionResult(
+                    success = false,
+                    outputJson = """{"success":false,"cancelledByUser":true}""",
+                    spokenSummary = "Cancelled."
+                )
+            }
+            currentArgs = candidateResult.patchedArgs
+            prep = tool.prepare(currentArgs)
+        }
+
+        if (!prep.readyToConfirmOrExecute) {
+            val msg = prep.failureMessage ?: "Unable to prepare ${tool.name}."
+            auditLogger.log(
+                AuditEvent(
+                    category = "TOOL",
+                    action = tool.name,
+                    summary = "$msg ($sourceLabel)",
+                    riskLevel = tool.riskLevel,
+                    outcome = "PREPARE_FAILED"
+                )
+            )
+            appendOrUpdateTranscript(isUser = false, delta = msg, isFinal = true, replaceStreaming = false)
+            if (speakResult) {
+                ttsSpeechEngine.speakAndAwait(msg, settings.language.bcp47, settings.speechRate)
+            }
+            _uiState.update { it.copy(voiceState = VoiceState.IDLE, pendingConfirmation = null, statusNote = "Ready") }
+            return@withLock ToolExecutionResult(
+                success = false,
+                outputJson = buildJsonObject {
+                    put("success", false)
+                    put("error", msg)
+                }.toString(),
+                spokenSummary = msg
+            )
+        }
+
+        // Step 2: Code-enforced ConfirmationPolicy gate (calls, messages, posts, deletes, installs, account changes)
+        val rules = settings.confirmationRules
+        val needsConfirmation = ConfirmationPolicy.requiresConfirmation(
+            category = tool.actionCategory,
+            riskLevel = tool.riskLevel,
+            confirmCalls = rules.confirmCalls,
+            confirmMessages = rules.confirmMessages,
+            confirmPosts = rules.confirmPosts,
+            confirmDeletes = rules.confirmDeletes
+        )
+
+        if (needsConfirmation) {
+            val summary = prep.confirmationSummary ?: tool.description
+            val readBackPrompt = prep.readBackPrompt ?: "Confirm: $summary. Say yes or tap Confirm."
+            val decision = awaitExplicitConfirmation(
+                tool = tool,
+                summary = summary,
+                readBackPrompt = readBackPrompt,
+                settings = settings
+            )
+            if (decision !is ConfirmationDecision.Approved) {
+                val reason = (decision as? ConfirmationDecision.Rejected)?.reason ?: "Cancelled"
+                auditLogger.log(
+                    AuditEvent(
+                        category = "CONFIRMATION",
+                        action = tool.name,
+                        summary = "$summary — rejected: $reason",
+                        riskLevel = tool.riskLevel,
+                        outcome = "REJECTED"
+                    )
+                )
+                val cancelledText = "Cancelled: $summary"
+                appendOrUpdateTranscript(isUser = false, delta = cancelledText, isFinal = true, replaceStreaming = false)
+                if (speakResult) {
+                    ttsSpeechEngine.speakAndAwait("Cancelled.", settings.language.bcp47, settings.speechRate)
+                }
+                _uiState.update { it.copy(voiceState = VoiceState.IDLE, pendingConfirmation = null, statusNote = "Cancelled") }
+                return@withLock ToolExecutionResult(
+                    success = false,
+                    outputJson = buildJsonObject {
+                        put("success", false)
+                        put("cancelledByUser", true)
+                        put("reason", reason)
+                    }.toString(),
+                    spokenSummary = "Cancelled."
+                )
+            }
+        }
+
+        // Step 3: Execute tool + verify + audit log
+        val result = withTimeoutOrNull(tool.timeoutMs) {
+            tool.execute(prep.resolvedArgs)
+        } ?: ToolExecutionResult(
+            success = false,
+            outputJson = """{"success":false,"error":"Tool timed out"}""",
+            spokenSummary = "${tool.name} timed out."
+        )
+        val verification = runCatching { tool.verify(result) }.getOrNull()
+
+        auditLogger.log(
+            AuditEvent(
+                category = "TOOL",
+                action = tool.name,
+                summary = "$sourceLabel: ${result.spokenSummary}" +
+                    (verification?.let { " [verified=${it.verified}]" } ?: ""),
+                riskLevel = tool.riskLevel,
+                outcome = if (result.success) "SUCCESS" else "FAILED"
+            )
+        )
+
+        if (sourceLabel == "FAST_PATH") {
+            appendOrUpdateTranscript(
+                isUser = false,
+                delta = result.spokenSummary,
+                isFinal = true,
+                replaceStreaming = false
+            )
+            if (speakResult) {
+                _uiState.update { it.copy(voiceState = VoiceState.SPEAKING, statusNote = "Speaking...") }
+                ttsSpeechEngine.speakAndAwait(
+                    text = result.spokenSummary,
+                    localeBcp47 = settings.language.bcp47,
+                    speechRate = settings.speechRate
+                )
+            }
+            _uiState.update { it.copy(voiceState = VoiceState.IDLE, statusNote = "Ready") }
+        }
+        result
+    }
+
+    private suspend fun awaitDisambiguationCandidate(
+        tool: FridayTool,
+        summary: String?,
+        readBackPrompt: String?,
+        candidates: List<com.friday.assistant.tools.ToolCandidate>,
+        settings: FridaySettings
+    ): PendingCandidateUi? {
+        val uiCandidates = candidates.map {
+            PendingCandidateUi(
+                id = it.id,
+                displayTitle = it.displayTitle,
+                subtitle = it.subtitle,
+                patchedArgs = it.patchedArgs
+            )
+        }
+        val deferred = CompletableDeferred<GateDecision>()
+        activeGateDeferred = deferred
+
+        _uiState.update {
+            it.copy(
+                voiceState = VoiceState.AWAITING_CONFIRMATION,
+                pendingConfirmation = PendingConfirmationUi(
+                    id = UUID.randomUUID().toString(),
+                    toolName = tool.name,
+                    actionCategory = tool.actionCategory,
+                    riskLevel = tool.riskLevel,
+                    summary = summary ?: "Select an option",
+                    readBackText = readBackPrompt ?: "Please tap which option you want.",
+                    readBackCompleted = false,
+                    awaitingVoice = false,
+                    candidates = uiCandidates
+                ),
+                statusNote = "Select contact"
+            )
+        }
+
+        val prompt = readBackPrompt ?: summary
+        if (!prompt.isNullOrBlank()) {
+            scope.launch {
+                ttsSpeechEngine.speakAndAwait(prompt, settings.language.bcp47, settings.speechRate)
+            }
+        }
+
+        return try {
+            val res = withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { deferred.await() }
+            (res as? GateDecision.CandidateSelected)?.candidate
+        } finally {
+            ttsSpeechEngine.stop()
+            activeGateDeferred = null
+            _uiState.update { it.copy(pendingConfirmation = null) }
+        }
+    }
+
+    private suspend fun awaitExplicitConfirmation(
+        tool: FridayTool,
+        summary: String,
+        readBackPrompt: String,
+        settings: FridaySettings
+    ): ConfirmationDecision {
+        val deferred = CompletableDeferred<GateDecision>()
+        activeGateDeferred = deferred
+        val confirmId = UUID.randomUUID().toString()
+
+        _uiState.update {
+            it.copy(
+                voiceState = VoiceState.AWAITING_CONFIRMATION,
+                pendingConfirmation = PendingConfirmationUi(
+                    id = confirmId,
+                    toolName = tool.name,
+                    actionCategory = tool.actionCategory,
+                    riskLevel = tool.riskLevel,
+                    summary = summary,
+                    readBackText = readBackPrompt,
+                    readBackCompleted = false,
+                    awaitingVoice = false
+                ),
+                statusNote = "Reading back before confirmation..."
+            )
+        }
+
+        var voiceListenJob: Job? = null
+        try {
+            // Read-back MUST finish completely before voice confirmation can be accepted.
+            // On-screen button taps remain responsive during read-back.
+            val speakJob = scope.launch {
+                ttsSpeechEngine.speakAndAwait(
+                    text = readBackPrompt,
+                    localeBcp47 = settings.language.bcp47,
+                    speechRate = settings.speechRate,
+                    flushQueue = true
+                )
+            }
+            while (speakJob.isActive && !deferred.isCompleted) {
+                delay(40L)
+            }
+            if (deferred.isCompleted) {
+                speakJob.cancel()
+                ttsSpeechEngine.stop()
+            } else {
+                val canListenVoice = settings.confirmationRules.allowVoiceConfirmationAfterReadback &&
+                    hasRecordAudioPermission()
+                _uiState.update { state ->
+                    state.copy(
+                        pendingConfirmation = state.pendingConfirmation?.copy(
+                            readBackCompleted = true,
+                            awaitingVoice = canListenVoice
+                        ),
+                        statusNote = if (canListenVoice) "Tap Confirm or say \"yes\"" else "Tap Confirm or Cancel"
+                    )
+                }
+
+                if (canListenVoice) {
+                    voiceListenJob = scope.launch {
+                        val spoken = try {
+                            micHeldByAsr.set(true)
+                            delay(80L)
+                            withTimeoutOrNull(8_000L) {
+                                liveAsrSession.recognizeSingleTurn(
+                                    localeBcp47 = settings.language.bcp47,
+                                    onPartialResult = {},
+                                    onRmsChangedDb = {}
+                                )
+                            }?.text?.trim()
+                        } finally {
+                            micHeldByAsr.set(false)
+                        }
+
+                        if (!deferred.isCompleted && !spoken.isNullOrBlank()) {
+                            val req = ConfirmationRequest(
+                                actionCategory = tool.actionCategory,
+                                riskLevel = tool.riskLevel,
+                                summary = summary,
+                                readBackCompleted = true,
+                                isAssistantSpeaking = ttsSpeechEngine.isSpeaking.value
+                            )
+                            val eval = ConfirmationPolicy.evaluateConfirmation(
+                                request = req,
+                                source = ConfirmationSource.USER_VOICE_AFTER_READBACK,
+                                spokenPhrase = spoken
+                            )
+                            if (eval is ConfirmationDecision.Approved) {
+                                deferred.complete(
+                                    GateDecision.Confirmed(
+                                        source = ConfirmationSource.USER_VOICE_AFTER_READBACK,
+                                        spokenPhrase = spoken
+                                    )
+                                )
+                            } else if (isNegativePhrase(spoken)) {
+                                deferred.complete(GateDecision.Rejected("Declined by user voice"))
+                            }
+                        }
+                    }
+                }
+            }
+
+            val finalDecision = withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { deferred.await() }
+            return when (finalDecision) {
+                is GateDecision.Confirmed -> {
+                    val readBackDone = finalDecision.source == ConfirmationSource.ON_SCREEN_BUTTON ||
+                        (_uiState.value.pendingConfirmation?.readBackCompleted == true)
+                    ConfirmationPolicy.evaluateConfirmation(
+                        request = ConfirmationRequest(
+                            actionCategory = tool.actionCategory,
+                            riskLevel = tool.riskLevel,
+                            summary = summary,
+                            readBackCompleted = readBackDone,
+                            isAssistantSpeaking = ttsSpeechEngine.isSpeaking.value
+                        ),
+                        source = finalDecision.source,
+                        spokenPhrase = finalDecision.spokenPhrase
+                    )
+                }
+                is GateDecision.Rejected -> ConfirmationDecision.Rejected(finalDecision.reason)
+                else -> ConfirmationDecision.Rejected("Confirmation timed out")
+            }
+        } finally {
+            voiceListenJob?.cancel()
+            runCatching { liveAsrSession.cancel() }
+            micHeldByAsr.set(false)
+            ttsSpeechEngine.stop()
+            activeGateDeferred = null
+            _uiState.update { it.copy(pendingConfirmation = null) }
+        }
+    }
+
+    private fun isNegativePhrase(phrase: String): Boolean {
+        val norm = phrase.trim().lowercase().replace(Regex("[^a-z0-9\\s']"), "")
+        return norm in setOf("no", "nope", "cancel", "stop", "don't", "dont", "abort", "nahi", "mat karo")
     }
 
     @SuppressLint("MissingPermission")
@@ -683,10 +1221,16 @@ class VoiceConversationController @Inject constructor(
 
             while (scope.isActive && _uiState.value.isSessionActive) {
                 val activeType = _uiState.value.activeProviderType
-                if (activeType == ProviderType.OPENAI_COMPATIBLE_TEXT && !ttsSpeechEngine.isSpeaking.value) {
-                    // Let SpeechRecognizer hold the mic when Text API is waiting for user ASR turn
-                    delay(40L)
+                val pauseForAsr = micHeldByAsr.get() ||
+                    (activeType == ProviderType.OPENAI_COMPATIBLE_TEXT && !ttsSpeechEngine.isSpeaking.value)
+                if (pauseForAsr) {
+                    if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        runCatching { audioRecord.stop() }
+                    }
+                    delay(30L)
                     continue
+                } else if (audioRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    runCatching { audioRecord.startRecording() }
                 }
 
                 val read = audioRecord.read(windowShorts, 0, windowShorts.size, AudioRecord.READ_BLOCKING)
@@ -1121,5 +1665,6 @@ class VoiceConversationController @Inject constructor(
         private const val BARGE_IN_CONSECUTIVE_FRAMES = 3
         private const val AEC_CONVERGENCE_MS = 450L
         private const val IDLE_DISCONNECT_MS = 90_000L
+        private const val CONFIRMATION_TIMEOUT_MS = 30_000L
     }
 }

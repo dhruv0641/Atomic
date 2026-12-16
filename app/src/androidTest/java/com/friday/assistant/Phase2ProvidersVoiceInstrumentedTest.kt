@@ -19,6 +19,7 @@ import com.friday.assistant.settings.ProviderConfig
 import com.friday.assistant.settings.ProviderRepository
 import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.SettingsRepository
+import com.friday.assistant.tools.ToolRegistry
 import com.friday.assistant.voice.LiveAsrSession
 import com.friday.assistant.voice.OnDeviceAsrProbe
 import com.friday.assistant.voice.TtsSpeechEngine
@@ -297,6 +298,7 @@ class Phase2ProvidersVoiceInstrumentedTest {
                     sileroVad = vad,
                     liveAsrSession = LiveAsrSession(context, OnDeviceAsrProbe(context, noopWake)),
                     ttsSpeechEngine = tts,
+                    toolRegistry = ToolRegistry(emptySet()),
                     latencyTracker = LatencyTracker(),
                     auditLogger = audit
                 )

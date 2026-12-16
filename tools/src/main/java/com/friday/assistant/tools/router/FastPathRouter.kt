@@ -1,0 +1,339 @@
+package com.friday.assistant.tools.router
+
+import com.friday.assistant.core.safety.ActionCategory
+import com.friday.assistant.core.safety.RiskLevel
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+data class FastPathMatch(
+    val toolName: String,
+    val args: JsonObject,
+    val actionCategory: ActionCategory,
+    val riskLevel: RiskLevel,
+    val displaySummary: String
+)
+
+/**
+ * Deterministic local fast-path intent router.
+ * Handles common local actions with zero cloud call and zero audio upload.
+ * Unmatched or conversational utterances return null and fall through to the Cloud path.
+ */
+object FastPathRouter {
+
+    fun route(rawUtterance: String): FastPathMatch? {
+        val cleaned = rawUtterance.trim()
+            .replace(Regex("^(hey\\s+friday[,:\\s]*|friday[,:\\s]*)", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .trimEnd('.', '!', '?')
+        if (cleaned.isEmpty()) return null
+        val lower = cleaned.lowercase()
+
+        matchTorch(lower)?.let { return it }
+        matchMedia(lower)?.let { return it }
+        matchVolume(lower)?.let { return it }
+        matchTimer(cleaned, lower)?.let { return it }
+        matchAlarm(cleaned, lower)?.let { return it }
+        matchReminder(cleaned, lower)?.let { return it }
+        matchCalendar(cleaned, lower)?.let { return it }
+        matchCall(cleaned, lower)?.let { return it }
+        matchSms(cleaned)?.let { return it }
+        matchNavigation(cleaned)?.let { return it }
+        matchOpenApp(cleaned)?.let { return it }
+
+        return null
+    }
+
+    private fun matchTorch(lower: String): FastPathMatch? {
+        val mentionsTorch = lower.contains("flashlight") || lower.contains("torch") || lower.contains("flash light")
+        if (!mentionsTorch) return null
+        val action = when {
+            Regex("\\b(turn\\s+off|switch\\s+off|off|disable|band)\\b").containsMatchIn(lower) -> "off"
+            Regex("\\b(turn\\s+on|switch\\s+on|on|enable|jala)\\b").containsMatchIn(lower) -> "on"
+            lower.contains("toggle") || lower == "flashlight" || lower == "torch" -> "toggle"
+            else -> return null
+        }
+        return FastPathMatch(
+            toolName = "set_torch",
+            args = buildJsonObject { put("action", action) },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Flashlight $action"
+        )
+    }
+
+    private fun matchMedia(lower: String): FastPathMatch? {
+        val action = when {
+            lower == "pause" || lower == "pause music" || lower == "pause playback" ||
+                lower == "pause media" || lower == "pause song" -> "pause"
+            lower == "play" || lower == "play music" || lower == "resume" ||
+                lower == "resume music" || lower == "resume playback" -> "play"
+            lower == "next" || lower == "next song" || lower == "next track" ||
+                lower == "skip" || lower == "skip song" || lower == "skip track" -> "next"
+            lower == "previous" || lower == "previous song" || lower == "previous track" ||
+                lower == "prev track" -> "previous"
+            lower == "stop music" || lower == "stop playback" || lower == "stop media" -> "stop"
+            else -> null
+        } ?: return null
+
+        return FastPathMatch(
+            toolName = "control_media",
+            args = buildJsonObject { put("action", action) },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Media: $action"
+        )
+    }
+
+    private fun matchVolume(lower: String): FastPathMatch? {
+        val stream = when {
+            lower.contains("ringtone") || lower.contains("ringer") || lower.contains("ring") -> "ring"
+            lower.contains("alarm") && lower.contains("volume") -> "alarm"
+            lower.contains("notification") -> "notification"
+            lower.contains("call") && lower.contains("volume") -> "call"
+            else -> "media"
+        }
+
+        val setPercentMatch = Regex(
+            "(?:set\\s+)?(?:the\\s+)?(?:(?:media|ring|ringer|ringtone|alarm|notification|call)\\s+)?volume\\s+(?:to\\s+)?(\\d{1,3})\\s*%?(?:\\s*percent)?"
+        ).find(lower)
+        if (setPercentMatch != null) {
+            val pct = setPercentMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 100) ?: return null
+            return FastPathMatch(
+                toolName = "control_volume",
+                args = buildJsonObject {
+                    put("action", "set")
+                    put("stream", stream)
+                    put("percent", pct)
+                },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Set $stream volume to $pct%"
+            )
+        }
+
+        val mentionsVolumeOrMute = lower.contains("volume") || lower == "mute" || lower == "unmute" ||
+            lower == "mute audio" || lower == "unmute audio"
+        if (!mentionsVolumeOrMute) return null
+
+        val action = when {
+            lower.contains("unmute") -> "unmute"
+            lower.contains("mute") -> "mute"
+            Regex("\\b(up|increase|raise|louder|higher)\\b").containsMatchIn(lower) -> "up"
+            Regex("\\b(down|decrease|lower|quieter|softer)\\b").containsMatchIn(lower) -> "down"
+            else -> return null
+        }
+        return FastPathMatch(
+            toolName = "control_volume",
+            args = buildJsonObject {
+                put("action", action)
+                put("stream", stream)
+            },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Volume $action ($stream)"
+        )
+    }
+
+    private fun matchTimer(cleaned: String, lower: String): FastPathMatch? {
+        if (lower == "show timers" || lower == "open timers" || lower == "check timers") {
+            return FastPathMatch(
+                toolName = "manage_alarm_timer",
+                args = buildJsonObject { put("kind", "show_timers") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Show timers"
+            )
+        }
+        if (!lower.contains("timer")) return null
+
+        val durPattern = Regex(
+            "(?:(\\d+)\\s*(?:hours?|hrs?|h))?\\s*(?:(\\d+)\\s*(?:minutes?|mins?|m))?\\s*(?:(\\d+)\\s*(?:seconds?|secs?|s))?",
+            RegexOption.IGNORE_CASE
+        )
+        var totalSeconds = 0
+        for (m in durPattern.findAll(cleaned)) {
+            val h = m.groupValues[1].toIntOrNull() ?: 0
+            val min = m.groupValues[2].toIntOrNull() ?: 0
+            val s = m.groupValues[3].toIntOrNull() ?: 0
+            val chunk = h * 3600 + min * 60 + s
+            if (chunk > 0) totalSeconds += chunk
+        }
+        if (totalSeconds <= 0) return null
+
+        val label = Regex("\\b(?:for|named|called)\\s+([a-zA-Z][a-zA-Z0-9 ]{1,39})$", RegexOption.IGNORE_CASE)
+            .findAll(cleaned)
+            .lastOrNull()
+            ?.groupValues?.get(1)
+            ?.trim()
+
+        return FastPathMatch(
+            toolName = "manage_alarm_timer",
+            args = buildJsonObject {
+                put("kind", "timer")
+                put("duration_seconds", totalSeconds)
+                if (!label.isNullOrBlank()) put("label", label)
+            },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Set ${totalSeconds}s timer" + (label?.let { " ($it)" } ?: "")
+        )
+    }
+
+    private fun matchAlarm(cleaned: String, lower: String): FastPathMatch? {
+        if (lower == "show alarms" || lower == "check alarms" || lower == "open alarms") {
+            return FastPathMatch(
+                toolName = "manage_alarm_timer",
+                args = buildJsonObject { put("kind", "show_alarms") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Show alarms"
+            )
+        }
+        if (!lower.contains("alarm") && !lower.contains("wake me up")) return null
+
+        val timeMatch = Regex("\\b(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?\\b", RegexOption.IGNORE_CASE)
+            .find(cleaned) ?: return null
+        var hour = timeMatch.groupValues[1].toIntOrNull() ?: return null
+        val minute = timeMatch.groupValues[2].toIntOrNull() ?: 0
+        val meridiem = timeMatch.groupValues[3].lowercase().replace(".", "")
+        if (hour !in 0..23 || minute !in 0..59) return null
+
+        if (meridiem == "pm" && hour in 1..11) hour += 12
+        if (meridiem == "am" && hour == 12) hour = 0
+
+        return FastPathMatch(
+            toolName = "manage_alarm_timer",
+            args = buildJsonObject {
+                put("kind", "alarm")
+                put("hour", hour)
+                put("minute", minute)
+            },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Set alarm for %02d:%02d".format(hour, minute)
+        )
+    }
+
+    private fun matchReminder(cleaned: String, lower: String): FastPathMatch? {
+        if (!lower.startsWith("remind me")) return null
+        val inMatch = Regex(
+            "(?:in\\s+(\\d+)\\s*(minutes?|mins?|hours?|hrs?))",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+
+        val amount = inMatch.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: return null
+        val unit = inMatch.groupValues[2].lowercase()
+        val delayMinutes = if (unit.startsWith("h")) amount * 60 else amount
+
+        val title = cleaned
+            .replace(Regex("^remind\\s+me\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(inMatch.value, "")
+            .replace(Regex("^\\s*(to|about)\\s+", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+(to|about)\\s*$", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { "Reminder" }
+
+        return FastPathMatch(
+            toolName = "create_reminder",
+            args = buildJsonObject {
+                put("title", title)
+                put("delay_minutes", delayMinutes)
+            },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Remind in ${delayMinutes}m: $title"
+        )
+    }
+
+    private fun matchCalendar(cleaned: String, lower: String): FastPathMatch? {
+        if (Regex("\\b(what(?:'s| is)\\s+on\\s+my\\s+calendar|upcoming\\s+events?|my\\s+schedule|check\\s+calendar|read\\s+calendar)\\b")
+                .containsMatchIn(lower)
+        ) {
+            return FastPathMatch(
+                toolName = "manage_calendar",
+                args = buildJsonObject {
+                    put("action", "list_upcoming")
+                    put("hours_ahead", if (lower.contains("week")) 168 else 24)
+                },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Check upcoming calendar events"
+            )
+        }
+        return null
+    }
+
+    private fun matchCall(cleaned: String, lower: String): FastPathMatch? {
+        val m = Regex("^(?:please\\s+)?(?:call|phone|dial)\\s+(.+)$", RegexOption.IGNORE_CASE)
+            .find(cleaned) ?: return null
+        val target = m.groupValues[1].trim()
+        if (target.isBlank() || lower.contains("volume")) return null
+        val digitsOnly = target.replace(Regex("[\\s\\-()]"), "")
+        val isPhoneNumber = Regex("^\\+?\\d{4,15}$").matches(digitsOnly)
+        return FastPathMatch(
+            toolName = "place_call",
+            args = buildJsonObject {
+                if (isPhoneNumber) put("phone_number", digitsOnly) else put("contact_query", target)
+            },
+            actionCategory = ActionCategory.CALL,
+            riskLevel = RiskLevel.HIGH,
+            displaySummary = "Call $target"
+        )
+    }
+
+    private fun matchSms(cleaned: String): FastPathMatch? {
+        val m = Regex(
+            "^(?:please\\s+)?(?:send\\s+(?:an?\\s+)?(?:sms|text|message)\\s+(?:to\\s+)?|text\\s+|sms\\s+)([a-zA-Z0-9+\\-() ]+?)\\s+(?:saying|that|:)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+        val recipient = m.groupValues[1].trim()
+        val body = m.groupValues[2].trim()
+        if (recipient.isBlank() || body.isBlank()) return null
+
+        val digitsOnly = recipient.replace(Regex("[\\s\\-()]"), "")
+        val isPhoneNumber = Regex("^\\+?\\d{4,15}$").matches(digitsOnly)
+        return FastPathMatch(
+            toolName = "send_sms",
+            args = buildJsonObject {
+                if (isPhoneNumber) put("phone_number", digitsOnly) else put("recipient_query", recipient)
+                put("message", body)
+            },
+            actionCategory = ActionCategory.SEND_MESSAGE,
+            riskLevel = RiskLevel.HIGH,
+            displaySummary = "SMS to $recipient: $body"
+        )
+    }
+
+    private fun matchNavigation(cleaned: String): FastPathMatch? {
+        val m = Regex(
+            "^(?:please\\s+)?(?:navigate\\s+to|directions\\s+to|route\\s+to|take\\s+me\\s+to|drive\\s+to)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+        val dest = m.groupValues[1].trim()
+        if (dest.isBlank()) return null
+        return FastPathMatch(
+            toolName = "navigate_to",
+            args = buildJsonObject { put("destination", dest) },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Navigate to $dest"
+        )
+    }
+
+    private fun matchOpenApp(cleaned: String): FastPathMatch? {
+        val m = Regex(
+            "^(?:please\\s+)?(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+        val appName = m.groupValues[1].trim()
+        if (appName.isBlank()) return null
+        return FastPathMatch(
+            toolName = "open_app",
+            args = buildJsonObject { put("app_name", appName) },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Open $appName"
+        )
+    }
+}

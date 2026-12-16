@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase 2 Complete — Proceeding to Phase 3 (Fast-Path Router, Core Tools, Calls & Confirmation Gate).
+**Current Milestone:** Phase 3 Complete — Proceeding to Phase 4 (Wake Word, Microphone FGS, Assistant Role, QS Tile, Widget, Stop Controls, OxygenOS Battery Guide).
 
 ---
 
@@ -13,8 +13,8 @@
 | **Baseline** | Untouched Atom project + `.gitignore` | Passed | `252d782` |
 | **P1** | 10 modules, Hilt, Compose M3 UI, Keystore AES-256-GCM vault, SQLCipher DB, safety policies | Passed | `23f747e` |
 | **S** | Throwaway spikes: screen-off wake word + battery, mic handover & `en-IN`/`hi-IN`/`gu-IN` on-device ASR, AEC + barge-in | Passed | `28c052f` |
-| **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | Passed | Pending commit |
-| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | In Progress | — |
+| **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | Passed | `b6913ff` |
+| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Passed | Pending commit |
 | **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Pending | — |
 | **P5** | Encrypted memory + Private Mode | Pending | — |
 | **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Pending | — |
@@ -83,11 +83,23 @@
 
 ---
 
+### Phase 3 (Fast-Path Router, Core Tools, Calls & Confirmation Gate)
+- **Unit tests (`39 passed, 0 failed`):** Added 9 `:tools` tests (`FastPathRouterTest`, `ConfirmationAndRegistryTest`) covering deterministic zero-cloud routing (torch, media, volume, timers, alarms, reminders, calendar, call, SMS, navigation, app launch), high-risk confirmation policy enforcement, and 10-tool registry uniqueness.
+- **Instrumented suite on OnePlus 12 (`8 passed, 0 failed` across `Phase3ToolsAndConfirmationInstrumentedTest`, `Phase2ProvidersVoiceInstrumentedTest`, `FridayPersistenceInstrumentedTest` in `35.101 s`):**
+  1. `coreToolsTorchVolumeAndReminderWorkOnDevice`: Verified live `TorchTool` (`set_torch` on/off + `TorchCallback` verification), `VolumeTool` stream read/restore, and `ReminderTool` scheduling on OnePlus 12.
+  2. `fastPathRunsOfflineAndConfirmationGateBlocksOrApprovesHighRiskTools`:
+     - Executed offline Fast Path `"turn off flashlight"` with **0 configured providers** (`LatencyStage.END_OF_SPEECH_TO_LOCAL_ACTION` recorded).
+     - Enforced high-risk `CALL` confirmation gate (`VoiceState.AWAITING_CONFIRMATION`): rejected tap recorded `CONFIRMATION REJECTED` audit event with `0` executions; explicit `ON_SCREEN_BUTTON` confirmation executed once.
+     - Verified Cloud Path tool calling over Gemini Live loopback (`ToolCallRequested -> set_torch -> toolResponse -> TurnCompleted`).
+- **Note on OxygenOS background freezing during ADB test runs:** `OplusHansManager` freezes the app process when the phone screen turns off (`scene: LcdOff`) outside an active FGS; keeping the screen awake during non-FGS instrumentation completed all 8 instrumented tests cleanly (`0` secret leaks in logcat).
+
+---
+
 ## Failed Tests
 - None.
 
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption.
-- **Phases P3–P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, and physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks.
+- **Phases P4–P8:** Not yet implemented or tested.

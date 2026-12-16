@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,6 +32,7 @@ class TtsSpeechEngine @Inject constructor(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+    private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     private suspend fun ensureInitialized(): TextToSpeech? = initMutex.withLock {
         if (tts != null && initializedOk) return tts
@@ -60,25 +62,34 @@ class TtsSpeechEngine @Inject constructor(
             }
 
             override fun onDone(utteranceId: String?) {
-                _isSpeaking.value = false
+                completeUtterance(utteranceId)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                _isSpeaking.value = false
+                completeUtterance(utteranceId)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                _isSpeaking.value = false
+                completeUtterance(utteranceId)
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                _isSpeaking.value = false
+                completeUtterance(utteranceId)
             }
         })
         tts = engine
         initializedOk = true
         engine
+    }
+
+    private fun completeUtterance(utteranceId: String?) {
+        if (utteranceId != null) {
+            pendingUtterances.remove(utteranceId)?.complete(Unit)
+        }
+        if (pendingUtterances.isEmpty()) {
+            _isSpeaking.value = false
+        }
     }
 
     suspend fun speak(
@@ -87,11 +98,39 @@ class TtsSpeechEngine @Inject constructor(
         speechRate: Float = 1.0f,
         flushQueue: Boolean = false
     ): Boolean {
-        val clean = text.trim()
-        if (clean.isEmpty()) return false
-        val engine = ensureInitialized() ?: return false
+        return enqueueSpeak(text, localeBcp47, speechRate, flushQueue) != null
+    }
 
-        return withContext(Dispatchers.Main) {
+    suspend fun speakAndAwait(
+        text: String,
+        localeBcp47: String = "en-IN",
+        speechRate: Float = 1.0f,
+        flushQueue: Boolean = true,
+        timeoutMs: Long = 12_000L
+    ): Boolean {
+        val deferred = enqueueSpeak(text, localeBcp47, speechRate, flushQueue) ?: return false
+        withTimeoutOrNull(timeoutMs) {
+            deferred.await()
+        }
+        _isSpeaking.value = false
+        return true
+    }
+
+    private suspend fun enqueueSpeak(
+        text: String,
+        localeBcp47: String,
+        speechRate: Float,
+        flushQueue: Boolean
+    ): CompletableDeferred<Unit>? {
+        val clean = text.trim()
+        if (clean.isEmpty()) return null
+        val engine = ensureInitialized() ?: return null
+
+        val utteranceId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Unit>()
+        pendingUtterances[utteranceId] = deferred
+
+        val queued = withContext(Dispatchers.Main) {
             val targetLocale = Locale.forLanguageTag(localeBcp47)
             val langResult = engine.setLanguage(targetLocale)
             if (langResult == TextToSpeech.LANG_MISSING_DATA ||
@@ -101,20 +140,30 @@ class TtsSpeechEngine @Inject constructor(
             }
             engine.setSpeechRate(speechRate.coerceIn(0.6f, 1.8f))
             val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            if (flushQueue) {
+                pendingUtterances.keys.filter { it != utteranceId }.forEach { oldId ->
+                    pendingUtterances.remove(oldId)?.complete(Unit)
+                }
+            }
             val params = Bundle()
-            val utteranceId = UUID.randomUUID().toString()
             engine.speak(clean, queueMode, params, utteranceId) == TextToSpeech.SUCCESS
         }
+        if (!queued) {
+            pendingUtterances.remove(utteranceId)
+            return null
+        }
+        return deferred
     }
 
     fun stop() {
         _isSpeaking.value = false
+        pendingUtterances.values.forEach { it.complete(Unit) }
+        pendingUtterances.clear()
         runCatching { tts?.stop() }
     }
 
     fun shutdown() {
-        _isSpeaking.value = false
-        runCatching { tts?.stop() }
+        stop()
         runCatching { tts?.shutdown() }
         tts = null
         initializedOk = false

@@ -93,6 +93,9 @@ fun HomeScreen(
     onClearTranscript: () -> Unit,
     onDismissError: () -> Unit,
     onDismissFailover: () -> Unit,
+    onSelectConfirmationCandidate: (String) -> Unit,
+    onConfirmPendingAction: () -> Unit,
+    onCancelPendingAction: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPermissions: () -> Unit,
     modifier: Modifier = Modifier
@@ -261,6 +264,124 @@ fun HomeScreen(
                         color = FridayCyan,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
+                }
+            }
+            conversationState.lastPathLabel?.let { pathLabel ->
+                val isFast = pathLabel.startsWith("Fast")
+                Surface(
+                    color = (if (isFast) FridayGreen else FridayTeal).copy(alpha = 0.15f),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(
+                        text = pathLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isFast) FridayGreen else FridayTeal,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        // Code-enforced Confirmation & Contact Disambiguation Card
+        conversationState.pendingConfirmation?.let { pending ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = FridayAmber.copy(alpha = 0.14f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (pending.candidates.isNotEmpty()) {
+                                "Choose Contact"
+                            } else {
+                                "Confirm Action (${pending.actionCategory.name})"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FridayAmber
+                        )
+                        Surface(
+                            color = FridayRed.copy(alpha = 0.2f),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = pending.riskLevel.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = FridayRed,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = pending.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    if (pending.candidates.isNotEmpty()) {
+                        pending.candidates.forEach { candidate ->
+                            OutlinedButton(
+                                onClick = { onSelectConfirmationCandidate(candidate.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = candidate.displayTitle,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = candidate.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onCancelPendingAction,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cancel")
+                        }
+                    } else {
+                        Text(
+                            text = when {
+                                !pending.readBackCompleted -> "Reading back details... (tap Confirm or wait to speak \"yes\")"
+                                pending.awaitingVoice -> "Read-back complete. Say \"yes\" or tap Confirm."
+                                else -> "Tap Confirm to execute or Cancel to abort."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancelPendingAction,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = onConfirmPendingAction,
+                                colors = ButtonDefaults.buttonColors(containerColor = FridayGreen),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Confirm", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
             }
         }

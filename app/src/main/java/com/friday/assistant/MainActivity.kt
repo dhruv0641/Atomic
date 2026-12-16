@@ -109,6 +109,9 @@ private fun FridayRoot(
                         onClearTranscript = homeViewModel::onClearTranscript,
                         onDismissError = homeViewModel::onDismissError,
                         onDismissFailover = homeViewModel::onDismissFailover,
+                        onSelectConfirmationCandidate = homeViewModel::onSelectConfirmationCandidate,
+                        onConfirmPendingAction = homeViewModel::onConfirmPendingAction,
+                        onCancelPendingAction = homeViewModel::onCancelPendingAction,
                         onOpenSettings = { currentTab = FridayTab.SETTINGS },
                         onOpenPermissions = { showOnboarding = true },
                         modifier = contentModifier

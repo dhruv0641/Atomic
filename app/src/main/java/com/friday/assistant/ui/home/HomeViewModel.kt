@@ -67,4 +67,16 @@ class HomeViewModel @Inject constructor(
     fun onDismissFailover() {
         voiceController.dismissFailoverBanner()
     }
+
+    fun onSelectConfirmationCandidate(candidateId: String) {
+        voiceController.selectConfirmationCandidate(candidateId)
+    }
+
+    fun onConfirmPendingAction() {
+        voiceController.confirmPendingAction()
+    }
+
+    fun onCancelPendingAction() {
+        voiceController.cancelPendingAction()
+    }
 }

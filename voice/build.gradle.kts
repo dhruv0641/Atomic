@@ -24,10 +24,12 @@ dependencies {
     implementation(project(":settings"))
     implementation(project(":wake"))
     implementation(project(":providers"))
+    implementation(project(":tools"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 
