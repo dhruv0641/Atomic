@@ -26,3 +26,6 @@ google-services.json
 .env
 .env.*
 **/secrets/**
+
+# Autonomous orchestrator runtime state & logs
+.orchestrator/

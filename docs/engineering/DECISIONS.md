@@ -1,0 +1,17 @@
+# Engineering Decision Records
+
+## ADR-001: Preserve `master` & Execute on `impl/master-transformation`
+- **Problem:** Repository had 21 uncommitted/untracked changes plus `MASTER_IMPLEMENTATION.md` on `master`.
+- **Alternatives Evaluated:** (a) Work directly on `master`; (b) Reset working tree; (c) Commit pre-existing work to a dedicated implementation branch keeping `master` clean.
+- **Selected Approach:** Created `impl/master-transformation` from `master` (`4aa04f4`) and recorded checkpoint `75c4dde` excluding `.idea/` and keystores.
+- **Trade-offs / Rollback:** `git checkout master` restores exact untouched baseline instantaneously.
+
+## ADR-002: Preserve Debug Signing & App Data Across Device Test Cycles
+- **Problem:** Connected OnePlus 12 has an installed debug-signed `com.friday.assistant` (`SHA-256: 365df7b8...`) with live user settings and granted `RECORD_AUDIO`.
+- **Selected Approach:** Always deploy with `:app:installDebug` / `adb install -r`; never run `adb uninstall` or `pm clear` during development/testing unless explicitly authorized by user for release testing.
+- **Trade-offs:** Instrumentation tests must restore or isolate any settings/DB state they touch without relying on cleared DataStore.
+
+## ADR-003: Single-Writer Overnight Orchestrator (Codex Primary → Antigravity Fallback)
+- **Problem:** Unattended multi-hour autonomous execution requires using Codex CLI until quota exhaustion, then seamlessly handing off to Antigravity CLI without concurrent file corruption or lost state.
+- **Selected Approach:** PowerShell orchestrator holding `.orchestrator/repo.lock` (PID + liveness check), dispatching 1 bounded task per invocation against shared `TASK_TRACKER.md`/`PROGRESS.md`, committing local Git checkpoints only on verified passes, and polling quota reset windows when both CLIs hit usage limits.
+- **Trade-offs:** Slightly more inter-invocation prompt startup overhead (~5–10s), in exchange for strict single-writer safety and full session recovery.

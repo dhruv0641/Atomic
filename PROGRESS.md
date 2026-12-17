@@ -175,3 +175,62 @@
 ## Untested / Pending
 - **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks, Phase 7 live Remote MCP server / Plugins tab UI checks, and Phase 8 Diagnostics UI check / release APK sideload smoke test / 8h overnight battery soak.
 
+---
+
+## Milestone: Phase 0 — Mandatory Repository Audit & Fresh Baseline (2026-12-18)
+
+### Objective
+Audit the complete repository per `MASTER_IMPLEMENTATION.md` §5, establish Git rollback protection, inspect the connected OnePlus 12 (`CPH2573`), run fresh unit/lint/instrumented baselines, and create persistent engineering documentation and trackers.
+
+### Repository findings
+- 10 Gradle modules (`:app`, `:core`, `:settings`, `:memory`, `:wake`, `:voice`, `:providers`, `:tools`, `:automation`, `:plugins`) compiling against `minSdk=35`, `compileSdk=37`, `targetSdk=37`, `arm64-v8a`.
+- `master` was at `4aa04f4` with 21 uncommitted/untracked changes plus `MASTER_IMPLEMENTATION.md`. Created safe branch `impl/master-transformation` with baseline checkpoint `75c4dde`.
+- `VoiceConversationController` is 2,126 lines combining UI state, session ownership, audio focus/mode, playback, barge-in, fast-path dispatch, confirmation gating, and history persistence.
+- `SherpaWakeWordEngine.start()`/`stop()` hold `lifecycleMutex` while calling `captureJob?.cancelAndJoin()` over blocking `AudioRecord.read(..., READ_BLOCKING)`.
+- `FridayAssistantService.startSpeechWake()` holds an untimed `PARTIAL_WAKE_LOCK ("Friday:AtomicWake")` and loops `SpeechRecognizer` continuously whenever `wakePhrase` is `"Atomic"` / `"Hey Atomic"`.
+- `SpeechInputGain` uses a static floor (`rms < 0.00015`) without adaptive noise-floor estimation, SNR gating, clipping metrics, soft limiting, or pre-roll buffer.
+
+### Root cause
+1. **Live wake lock / battery drain:** `startSpeechWake` enters an unbounded `while(isActive)` loop holding `Friday:AtomicWake` indefinitely on device (`ACQ=-1h11m8s203ms` observed in `dumpsys power`).
+2. **Baseline instrumented failures (3/26):** Combined run failed `diagnoseLiveMicAndSpeechRecognizerOnDevice` (passed `1/1` in isolation — indicates active service / cross-test mic interference) and two `Phase4WakeSystemInstrumentedTest` cases timed out because persisted user DataStore had `wakePhrase = "Atomic"`, bypassing `SherpaWakeWordEngine`.
+3. **Baseline lint failures (6 errors):** `:tools` (`CallContactTool` `[MissingPermission]`), `:plugins` (`BuiltInPlugins` `[MissingPermission]`), `:app` (`HistoryScreen` & `MemoryScreen` `[NonObservableLocale]`).
+
+### Files changed
+- Created `TASK_TRACKER.md`, `IMPLEMENTATION_PLAN.md`, `TEST_REPORT.md`, and `docs/engineering/{BASELINE,CAPABILITY_MATRIX,ARCHITECTURE,DECISIONS,IMPLEMENTATION_PLAN,BENCHMARKS,DEVICE_TESTS,KNOWN_ISSUES,SECURITY_MODEL}.md`.
+
+### Architectural decisions
+- Preserved existing 10-module layout and `master` untouched; all new engineering execution tracks on `impl/master-transformation`.
+- Established `TASK_TRACKER.md` + `docs/engineering/*` as shared truth for both human inspection and the Codex/Antigravity overnight orchestrator.
+
+### Implementation completed
+- Completed Phase 0.1–0.4 full audit, Git checkpoint (`75c4dde`), OnePlus 12 read-only ADB profiling, fresh Gradle/lint/instrumented baseline, and engineering documentation suite.
+
+### Build commands executed
+- `$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat testDebugUnitTest --no-configuration-cache` → **BUILD SUCCESSFUL (43s)**
+- `$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat :app:assembleDebug lintDebug --continue --no-configuration-cache` → `:app:assembleDebug` **PASS**; `lintDebug` **FAIL** (6 errors in `:tools`, `:plugins`, `:app`)
+- `.\gradlew.bat :app:installDebug :app:installDebugAndroidTest --no-configuration-cache` → **BUILD SUCCESSFUL (28s)** (in-place upgrade preserving app data/permissions)
+
+### Automated test results
+- **Unit tests:** 29 suites, **79 passed, 0 failed, 0 skipped**.
+- **Phase S Instrumented Spikes:** **3/3 passed** (9s).
+- **Phases 1–8 Non-Spike Combined Run:** **26 run, 23 passed, 3 failed** (173.3s).
+- **Isolated `diagnoseLiveMicAndSpeechRecognizerOnDevice`:** **1/1 passed** (14.5s).
+
+### Physical-device results
+- OnePlus 12 (`CPH2573`, `SM8650`, Android 17 / SDK 37, `CPH2573_17.0.0.100(EX01)`, 11.48 GB RAM, ~2.94 GB available).
+- `RECORD_AUDIO` granted; contacts/phone/SMS/calendar/notifications denied; `FridayAccessibilityService` bound; Default Assistant = Google; active `Friday:AtomicWake` wakelock observed pre-upgrade.
+
+### Performance measurements
+- `Phase8Perf` baseline: `LOCAL_FAST_PATH(n=10)` `p50=8ms p95=10ms`; `CLOUD_FIRST_AUDIO_LOOPBACK(n=5)` `p50=12ms p95=124ms`; `MEMORY` `totalPss=147.0MB`, `nativePss=24.3MB`, `dalvikPss=4.1MB`, `javaHeapUsed=7.2MB`.
+
+### Security considerations
+- Confirmed debug cert SHA-256 (`365df7b8...`) continuity across in-place `:app:installDebug`; `0` secret leaks in `adb logcat -d` scan; no `adb uninstall` or `pm clear` executed.
+
+### Remaining limitations
+- Overnight orchestrator not yet created/tested (`ORCH-1..5`).
+- 3 baseline combined-run instrumented failures and 6 lint errors open (`Phase 1`).
+
+### Next implementation step
+Complete `docs/engineering/*`, build & test the Codex + Antigravity overnight orchestrator (`ORCH-1..5`), then execute Phase 1 (Priority 0) voice reliability & baseline defect fixes.
+
+
