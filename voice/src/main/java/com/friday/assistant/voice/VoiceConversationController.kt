@@ -248,7 +248,7 @@ class VoiceConversationController @Inject constructor(
         cancelIdleTimer()
 
         val useOnDeviceAsrFirst = !_uiState.value.isSessionActive ||
-            _uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT
+            _uiState.value.activeProviderType?.isRestTextProvider == true
         if (useOnDeviceAsrFirst) {
             pttUsingAsr.set(true)
             pttPromotedToTap.set(asTapToTalk)
@@ -636,7 +636,7 @@ class VoiceConversationController @Inject constructor(
                 var wasTtsSpeaking = false
                 ttsSpeechEngine.isSpeaking.collect { speaking ->
                     if (wasTtsSpeaking && !speaking &&
-                        _uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT &&
+                        _uiState.value.activeProviderType?.isRestTextProvider == true &&
                         _uiState.value.voiceState == VoiceState.SPEAKING &&
                         !_uiState.value.isPushToTalkActive
                     ) {
@@ -725,7 +725,7 @@ class VoiceConversationController @Inject constructor(
                         statusNote = notice
                     )
                 }
-                if (_uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT) {
+                if (_uiState.value.activeProviderType?.isRestTextProvider == true) {
                     scope.launch {
                         ttsSpeechEngine.speak(
                             text = "Switched to ${event.toProviderName}.",
@@ -790,7 +790,7 @@ class VoiceConversationController @Inject constructor(
                         _uiState.value.activeProviderType != ProviderType.GEMINI_LIVE
                 )
                 if (!event.isUser &&
-                    _uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT
+                    _uiState.value.activeProviderType?.isRestTextProvider == true
                 ) {
                     handleTextProviderTtsChunk(event.text, event.isFinal, settings)
                 }
@@ -808,7 +808,7 @@ class VoiceConversationController @Inject constructor(
                 serverTurnComplete.set(true)
                 ignoreCurrentTurnAudio.set(false)
                 finalizeStreamingAssistantMessage()
-                if (_uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT) {
+                if (_uiState.value.activeProviderType?.isRestTextProvider == true) {
                     flushRemainingTts(settings)
                     if (!ttsSpeechEngine.isSpeaking.value && ttsBuffer.isEmpty()) {
                         _uiState.update {
@@ -1477,7 +1477,7 @@ class VoiceConversationController @Inject constructor(
             while (scope.isActive && _uiState.value.isSessionActive) {
                 val activeType = _uiState.value.activeProviderType
                 val pauseForAsr = micHeldByAsr.get() ||
-                    (activeType == ProviderType.OPENAI_COMPATIBLE_TEXT && !ttsSpeechEngine.isSpeaking.value)
+                    (activeType?.isRestTextProvider == true && !ttsSpeechEngine.isSpeaking.value)
                 if (pauseForAsr) {
                     if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         runCatching { audioRecord.stop() }
@@ -1494,7 +1494,7 @@ class VoiceConversationController @Inject constructor(
                     continue
                 }
 
-                val isStreamingPtt = isPttStreaming.get() && activeType != ProviderType.OPENAI_COMPATIBLE_TEXT
+                val isStreamingPtt = isPttStreaming.get() && activeType?.isRestTextProvider != true
                 val isSpeakingNow = _uiState.value.voiceState == VoiceState.SPEAKING || ttsSpeechEngine.isSpeaking.value
 
                 if (isStreamingPtt) {

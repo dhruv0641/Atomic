@@ -58,69 +58,69 @@ private data class PermissionExplanation(
 
 private val permissionCatalog = listOf(
     PermissionExplanation(
-        title = "Microphone (RECORD_AUDIO)",
-        phase = "Phase 2 & 4",
-        reason = "Captures your voice for push-to-talk, on-device speech recognition, and on-device 'Hey Friday' wake detection. No audio leaves the phone before wake.",
+        title = "Microphone",
+        phase = "Required for voice",
+        reason = "Lets Friday hear your voice commands and 'Hey Friday' wake word. Audio stays on your phone until you trigger Friday.",
         runtimePermissions = listOf(Manifest.permission.RECORD_AUDIO),
-        buttonLabel = "Grant Microphone"
+        buttonLabel = "Allow Microphone"
     ),
     PermissionExplanation(
-        title = "Notifications (POST_NOTIFICATIONS)",
-        phase = "Phase 3 & 4",
-        reason = "Shows local reminder alerts and the required foreground service notification during wake listening.",
+        title = "Notifications",
+        phase = "Recommended",
+        reason = "Shows reminder alerts and keeps background voice listening active.",
         runtimePermissions = listOf(Manifest.permission.POST_NOTIFICATIONS),
-        buttonLabel = "Grant Notifications"
+        buttonLabel = "Allow Notifications"
     ),
     PermissionExplanation(
         title = "Contacts & Phone Calls",
-        phase = "Phase 3",
-        reason = "Matches spoken contact names (with disambiguation) and places calls only after explicit read-back confirmation.",
+        phase = "Optional",
+        reason = "Lets Friday find contacts you ask for and place calls only after you confirm.",
         runtimePermissions = listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE),
-        buttonLabel = "Grant Contacts & Calls"
+        buttonLabel = "Allow Contacts & Calls"
     ),
     PermissionExplanation(
         title = "SMS & Calendar",
-        phase = "Phase 3",
-        reason = "Reads upcoming events and sends SMS (or opens drafts) only after explicit confirmation.",
+        phase = "Optional",
+        reason = "Lets Friday check your upcoming schedule and send text messages only after you confirm.",
         runtimePermissions = listOf(
             Manifest.permission.SEND_SMS,
             Manifest.permission.READ_CALENDAR,
             Manifest.permission.WRITE_CALENDAR
         ),
-        buttonLabel = "Grant SMS & Calendar"
+        buttonLabel = "Allow SMS & Calendar"
     ),
     PermissionExplanation(
-        title = "Floating Stop Button (SYSTEM_ALERT_WINDOW)",
-        phase = "Phase 4",
-        reason = "Optional. Displays a draggable '■ STOP Friday' button over other apps whenever Friday is actively listening, thinking, or speaking.",
+        title = "Floating Stop Button",
+        phase = "Optional",
+        reason = "Shows a small draggable Stop button on screen while Friday is listening or speaking so you can stop anytime.",
         specialAction = SpecialActionType.OVERLAY,
         buttonLabel = "Allow Display Over Apps"
     ),
     PermissionExplanation(
         title = "Default Digital Assistant",
-        phase = "Phase 4",
-        reason = "Optional. Lets power-button / assistant gestures trigger Friday and enables Android's while-in-use microphone service exemption.",
+        phase = "Optional",
+        reason = "Lets your power button or assistant gesture launch Friday.",
         specialAction = SpecialActionType.DEFAULT_ASSISTANT,
         buttonLabel = "Set Default Assistant"
     ),
     PermissionExplanation(
-        title = "OxygenOS Battery Optimization",
-        phase = "Phase 4",
-        reason = "Prevents OxygenOS 17 background process killer from stopping the active microphone service during wake-word listening.",
+        title = "Unrestricted Battery",
+        phase = "Recommended",
+        reason = "Stops OnePlus / OxygenOS from closing Friday while it waits for 'Hey Friday' in the background.",
         specialAction = SpecialActionType.BATTERY_OPTIMIZATION,
         buttonLabel = "Allow Unrestricted Battery"
     ),
     PermissionExplanation(
         title = "Notification Access",
-        phase = "Phase 6",
-        reason = "Reads incoming notifications (treated as untrusted data) and sends Direct Reply via RemoteInput after your confirmation.",
+        phase = "Optional",
+        reason = "Lets Friday read incoming notifications aloud and reply when you confirm.",
         specialAction = SpecialActionType.NOTIFICATION_LISTENER,
         buttonLabel = "Open Notification Access"
     ),
     PermissionExplanation(
-        title = "Accessibility Service (Allowlisted Apps Only)",
-        phase = "Phase 6",
-        reason = "Reads the UI tree and performs step-by-step actions strictly on apps you allowlist. Financial, UPI, authenticator, and password apps are permanently blocked.",
+        title = "Screen Control (Accessibility)",
+        phase = "Optional",
+        reason = "Lets Friday tap or type inside apps you explicitly allow in Settings. Banking, UPI, and password apps stay permanently blocked.",
         specialAction = SpecialActionType.ACCESSIBILITY,
         buttonLabel = "Open Accessibility Settings"
     )

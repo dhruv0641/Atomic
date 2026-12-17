@@ -85,4 +85,50 @@ class ProviderRepositoryTest {
         assertEquals(openAiKey, repo2.getDecryptedApiKey("prov-2"))
         scope2.cancel()
     }
+
+    @Test
+    fun `primary and fallback priority selection reorders cleanly without duplicates`() = runTest {
+        val rootDir = tempFolder.newFolder("friday_priority")
+        val dsFile = File(rootDir, "providers.preferences_pb")
+        val vaultFile = File(rootDir, "provider_keys.enc")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val ds = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+            val repo = ProviderRepository(ds, EncryptedKeyVault(vaultFile, TestAesCipher()))
+
+            val gemini = ProviderConfig(
+                id = "g1",
+                name = "Gemini Text",
+                type = ProviderType.GEMINI_TEXT,
+                baseUrl = ProviderType.GEMINI_TEXT.defaultBaseUrl,
+                model = ProviderType.GEMINI_TEXT.defaultModel,
+                priority = 1
+            )
+            val nvidia = ProviderConfig(
+                id = "nv1",
+                name = "NVIDIA NIM",
+                type = ProviderType.NVIDIA_NIM,
+                baseUrl = ProviderType.NVIDIA_NIM.defaultBaseUrl,
+                model = ProviderType.NVIDIA_NIM.defaultModel,
+                priority = 1 // Saving another provider as Primary should shift Gemini to Fallback #1
+            )
+
+            repo.saveProvider(gemini, "AIzaSyGeminiKey123456")
+            repo.saveProvider(nvidia, "nvapi-NvidiaTestKey123456")
+
+            val afterSave = repo.providerConfigs.first()
+            assertEquals(listOf("nv1", "g1"), afterSave.map { it.id })
+            assertEquals(listOf(1, 2), afterSave.map { it.priority })
+
+            // Flip Gemini back to Primary via quick priority action
+            repo.setProviderPriorityRole("g1", 1)
+            val afterFlip = repo.providerConfigs.first()
+            assertEquals(listOf("g1", "nv1"), afterFlip.map { it.id })
+            assertEquals(listOf(1, 2), afterFlip.map { it.priority })
+            assertTrue(ProviderType.NVIDIA_NIM.isRestTextProvider)
+            assertTrue(ProviderType.GEMINI_TEXT.isRestTextProvider)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

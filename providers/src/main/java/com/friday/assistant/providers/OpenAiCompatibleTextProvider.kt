@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -21,7 +23,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -221,7 +222,7 @@ class OpenAiCompatibleTextProvider(
                             ?: continue
                         val delta = choice["delta"] as? JsonObject ?: continue
 
-                        delta["content"]?.jsonPrimitive?.contentOrNull?.let { token ->
+                        delta["content"].safeStringOrNull()?.let { token ->
                             if (token.isNotEmpty()) {
                                 fullAssistantText.append(token)
                                 eventSink.emit(
@@ -237,12 +238,12 @@ class OpenAiCompatibleTextProvider(
                         val toolCallsDelta = delta["tool_calls"] as? JsonArray
                         toolCallsDelta?.forEach { tcEl ->
                             val tcObj = tcEl as? JsonObject ?: return@forEach
-                            val idx = tcObj["index"]?.jsonPrimitive?.intOrNull ?: 0
+                            val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: 0
                             val acc = toolAccumulators.getOrPut(idx) { MutableToolCall() }
-                            tcObj["id"]?.jsonPrimitive?.contentOrNull?.let { acc.id = it }
+                            tcObj["id"].safeStringOrNull()?.let { acc.id = it }
                             val fn = tcObj["function"] as? JsonObject
-                            fn?.get("name")?.jsonPrimitive?.contentOrNull?.let { acc.name += it }
-                            fn?.get("arguments")?.jsonPrimitive?.contentOrNull?.let { acc.arguments.append(it) }
+                            fn?.get("name").safeStringOrNull()?.let { acc.name += it }
+                            fn?.get("arguments").safeStringOrNull()?.let { acc.arguments.append(it) }
                         }
                     }
 
@@ -315,7 +316,7 @@ class OpenAiCompatibleTextProvider(
         val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return
         val message = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
             ?: return
-        val content = message["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val content = message["content"].safeStringOrNull().orEmpty()
         if (content.isNotEmpty()) {
             messages += buildJsonObject {
                 put("role", "assistant")
@@ -326,10 +327,10 @@ class OpenAiCompatibleTextProvider(
         val toolCalls = message["tool_calls"] as? JsonArray
         toolCalls?.forEach { tcEl ->
             val tc = tcEl as? JsonObject ?: return@forEach
-            val id = tc["id"]?.jsonPrimitive?.contentOrNull ?: "call_${System.nanoTime()}"
+            val id = tc["id"].safeStringOrNull() ?: "call_${System.nanoTime()}"
             val fn = tc["function"] as? JsonObject ?: return@forEach
-            val name = fn["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-            val argsStr = fn["arguments"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val name = fn["name"].safeStringOrNull() ?: return@forEach
+            val argsStr = fn["arguments"].safeStringOrNull().orEmpty()
             val argsObj = runCatching { json.parseToJsonElement(argsStr).jsonObject }
                 .getOrElse { JsonObject(emptyMap()) }
             eventSink.emit(ProviderEvent.ToolCallRequested(id, name, argsObj))
@@ -343,8 +344,11 @@ class OpenAiCompatibleTextProvider(
         val arguments: StringBuilder = StringBuilder()
     )
 
-    private val JsonPrimitive.contentOrNull: String?
-        get() = if (isString) content else toString()
+    private fun JsonElement?.safeStringOrNull(): String? {
+        val prim = this as? JsonPrimitive ?: return null
+        if (prim is JsonNull) return null
+        return if (prim.isString) prim.content else prim.toString()
+    }
 
     companion object {
         private const val TAG = "OpenAiTextProvider"

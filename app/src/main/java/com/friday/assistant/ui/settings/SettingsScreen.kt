@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,6 +66,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -189,7 +194,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Keys encrypted via Android Keystore (AES-256-GCM). Never logged.",
+                            text = "Choose your Primary AI and add a Fallback in case Primary fails or hits a limit. Keys stay encrypted on this device.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -197,6 +202,7 @@ fun SettingsScreen(
                     Button(
                         onClick = {
                             editingProvider = null
+                            viewModel.clearDraftProviderTest()
                             showAddProviderDialog = true
                         }
                     ) {
@@ -208,23 +214,55 @@ fun SettingsScreen(
 
                 if (uiState.providers.isEmpty()) {
                     Text(
-                        text = "No providers added yet. Add at least one Live or Text provider.",
+                        text = "No AI provider added yet. Tap Add to set up Gemini, NVIDIA, or OpenAI.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
+                    val enabledSorted = uiState.providers.filter { it.config.enabled && it.hasApiKey }
+                    val primaryName = enabledSorted.firstOrNull()?.config?.name
+                    val fallbackNames = enabledSorted.drop(1).map { it.config.name }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                primaryName == null ->
+                                    "Turn on at least one provider with a saved API key."
+                                fallbackNames.isEmpty() ->
+                                    "Primary: $primaryName  •  No Fallback yet (add another AI for backup)"
+                                else ->
+                                    "Primary: $primaryName  →  Fallback: ${fallbackNames.joinToString(" → ")}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
                     uiState.providers.forEachIndexed { idx, provider ->
                         if (idx > 0) HorizontalDivider()
+                        val roleLabel = when {
+                            !provider.config.enabled -> "OFF"
+                            provider.config.priority == 1 -> "PRIMARY"
+                            else -> "FALLBACK #${provider.config.priority - 1}"
+                        }
                         ProviderItemRow(
                             provider = provider,
+                            roleLabel = roleLabel,
+                            totalProviders = uiState.providers.size,
                             isTesting = provider.config.id in uiState.testingProviderIds,
                             testResult = uiState.providerTestResults[provider.config.id],
                             onTest = { viewModel.testProvider(provider) },
+                            onMakePrimary = { viewModel.setProviderPriority(provider.config.id, 1) },
+                            onMakeFallback = { viewModel.setProviderPriority(provider.config.id, 2) },
                             onToggle = { enabled ->
                                 viewModel.toggleProviderEnabled(provider.config.id, enabled)
                             },
                             onEdit = {
                                 editingProvider = provider
+                                viewModel.clearDraftProviderTest()
                                 showAddProviderDialog = true
                             },
                             onDelete = {
@@ -808,9 +846,27 @@ fun SettingsScreen(
     }
 
     if (showAddProviderDialog) {
+        val defaultPriorityForNew = if (uiState.providers.isEmpty()) 1 else 2
         ProviderEditorDialog(
             initial = editingProvider,
-            onDismiss = { showAddProviderDialog = false },
+            defaultPriorityForNew = defaultPriorityForNew,
+            draftTestState = uiState.draftProviderTest,
+            onClearDraftTest = viewModel::clearDraftProviderTest,
+            onTestKey = { name, type, baseUrl, apiKey, model, timeoutMs ->
+                viewModel.testDraftProvider(
+                    existingId = editingProvider?.config?.id,
+                    name = name,
+                    type = type,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = model,
+                    timeoutMs = timeoutMs
+                )
+            },
+            onDismiss = {
+                viewModel.clearDraftProviderTest()
+                showAddProviderDialog = false
+            },
             onSave = { name, type, baseUrl, apiKey, model, priority, timeoutMs, enabled ->
                 viewModel.saveProvider(
                     existingId = editingProvider?.config?.id,
@@ -933,29 +989,50 @@ fun SettingsScreen(
 @Composable
 private fun ProviderItemRow(
     provider: ProviderView,
+    roleLabel: String,
+    totalProviders: Int,
     isTesting: Boolean,
     testResult: ProviderTestResult?,
     onTest: () -> Unit,
+    onMakePrimary: () -> Unit,
+    onMakeFallback: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val badgeColor = when {
+                        !provider.config.enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                        provider.config.priority == 1 -> FridayGreen
+                        else -> FridayAmber
+                    }
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.16f),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            text = roleLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                     Text(
-                        text = "#${provider.config.priority} ${provider.config.name}",
+                        text = provider.config.name,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -967,12 +1044,16 @@ private fun ProviderItemRow(
                     )
                 }
                 Text(
-                    text = "${provider.config.type.displayName} • ${provider.config.model}",
+                    text = "${provider.config.type.shortLabel} • ${provider.config.model}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Key: ${provider.maskedKey} • Timeout: ${provider.config.timeoutMs} ms",
+                    text = if (provider.hasApiKey) {
+                        "Key: ${provider.maskedKey} • Timeout: ${provider.config.timeoutMs / 1000}s"
+                    } else {
+                        "No API key saved • Tap Edit to add key"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = if (provider.hasApiKey) FridayGreen else FridayRed
                 )
@@ -987,25 +1068,41 @@ private fun ProviderItemRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            OutlinedButton(
-                onClick = onTest,
-                enabled = !isTesting
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isTesting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Testing...")
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.NetworkCheck,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Test")
+                OutlinedButton(
+                    onClick = onTest,
+                    enabled = !isTesting
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Testing...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.NetworkCheck,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Test Key")
+                    }
+                }
+                if (totalProviders > 1) {
+                    if (provider.config.priority != 1) {
+                        OutlinedButton(onClick = onMakePrimary) {
+                            Text("Make Primary")
+                        }
+                    } else {
+                        OutlinedButton(onClick = onMakeFallback) {
+                            Text("Make Fallback")
+                        }
+                    }
                 }
             }
             Row {
@@ -1058,6 +1155,17 @@ private fun RuleSwitchRow(
 @Composable
 private fun ProviderEditorDialog(
     initial: ProviderView?,
+    defaultPriorityForNew: Int,
+    draftTestState: DraftProviderTestState,
+    onClearDraftTest: () -> Unit,
+    onTestKey: (
+        name: String,
+        type: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        timeoutMs: Long
+    ) -> Unit,
     onDismiss: () -> Unit,
     onSave: (
         name: String,
@@ -1071,9 +1179,11 @@ private fun ProviderEditorDialog(
     ) -> Unit
 ) {
     var selectedType by remember {
-        mutableStateOf(initial?.config?.type ?: ProviderType.GEMINI_LIVE)
+        mutableStateOf(initial?.config?.type ?: ProviderType.GEMINI_TEXT)
     }
-    var name by remember { mutableStateOf(initial?.config?.name ?: "Gemini Primary") }
+    var name by remember {
+        mutableStateOf(initial?.config?.name ?: selectedType.defaultName)
+    }
     var baseUrl by remember {
         mutableStateOf(initial?.config?.baseUrl ?: selectedType.defaultBaseUrl)
     }
@@ -1081,13 +1191,14 @@ private fun ProviderEditorDialog(
         mutableStateOf(initial?.config?.model ?: selectedType.defaultModel)
     }
     var apiKey by remember { mutableStateOf("") }
-    var priorityText by remember {
-        mutableStateOf((initial?.config?.priority ?: 1).toString())
+    var showApiKey by remember { mutableStateOf(false) }
+    var priority by remember {
+        mutableIntStateOf(initial?.config?.priority ?: defaultPriorityForNew)
     }
     var timeoutText by remember {
         mutableStateOf((initial?.config?.timeoutMs ?: 15_000L).toString())
     }
-    var enabled by remember { mutableStateOf(initial?.config?.enabled ?: true) }
+    val enabled by remember { mutableStateOf(initial?.config?.enabled ?: true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1097,6 +1208,11 @@ private fun ProviderEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    text = "1. Choose Provider",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ProviderType.entries.forEach { type ->
                         FilterChip(
@@ -1104,76 +1220,218 @@ private fun ProviderEditorDialog(
                             onClick = {
                                 val wasDefaultUrl = baseUrl == selectedType.defaultBaseUrl
                                 val wasDefaultModel = model == selectedType.defaultModel
+                                val wasDefaultName = name == selectedType.defaultName ||
+                                    ProviderType.entries.any { it.defaultName == name }
                                 selectedType = type
                                 if (initial == null || wasDefaultUrl) baseUrl = type.defaultBaseUrl
                                 if (initial == null || wasDefaultModel) model = type.defaultModel
+                                if (initial == null && wasDefaultName) name = type.defaultName
+                                onClearDraftTest()
                             },
-                            label = {
-                                Text(
-                                    when (type) {
-                                        ProviderType.GEMINI_LIVE -> "Gemini Live"
-                                        ProviderType.OPENAI_REALTIME -> "OpenAI Realtime"
-                                        ProviderType.OPENAI_COMPATIBLE_TEXT -> "OpenAI Text"
-                                    }
-                                )
-                            }
+                            label = { Text(type.shortLabel) }
                         )
                     }
                 }
+
+                // Plain-English requirements box
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Requirements (${selectedType.shortLabel})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = selectedType.requirementSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Provider Name") },
+                    label = { Text("Display Name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
                 OutlinedTextField(
                     value = model,
-                    onValueChange = { model = it },
-                    label = { Text("Model Name (editable)") },
+                    onValueChange = {
+                        model = it
+                        onClearDraftTest()
+                    },
+                    label = { Text("Model Name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("Base URL (keys stripped from URL)") },
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = "Quick Models (tap to select):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    selectedType.suggestedModels.forEach { suggested ->
+                        FilterChip(
+                            selected = model.trim() == suggested,
+                            onClick = {
+                                model = suggested
+                                onClearDraftTest()
+                            },
+                            label = { Text(suggested, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = apiKey,
-                    onValueChange = { apiKey = it },
+                    onValueChange = {
+                        apiKey = it
+                        onClearDraftTest()
+                    },
                     label = {
                         Text(
                             if (initial?.hasApiKey == true) {
-                                "API Key (leave blank to keep ${initial.maskedKey})"
+                                "API Key (blank keeps ${initial.maskedKey})"
                             } else {
-                                "API Key (encrypted via Keystore)"
+                                "API Key (${selectedType.keyHint})"
                             }
                         )
                     },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showApiKey) "Hide key" else "Show key"
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = priorityText,
-                        onValueChange = { priorityText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Priority") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = timeoutText,
-                        onValueChange = { timeoutText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Timeout (ms)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onTestKey(
+                                name,
+                                selectedType,
+                                baseUrl,
+                                apiKey,
+                                model,
+                                timeoutText.toLongOrNull() ?: 15_000L
+                            )
+                        },
+                        enabled = !draftTestState.isTesting,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (draftTestState.isTesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Testing API Key & Model...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.NetworkCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("Test Key")
+                        }
+                    }
                 }
+
+                draftTestState.result?.let { res ->
+                    Surface(
+                        color = (if (res.success) FridayGreen else FridayRed).copy(alpha = 0.14f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (res.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = if (res.success) FridayGreen else FridayRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = res.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (res.success) FridayGreen else FridayRed
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Priority Role (Primary vs Fallback)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        1 to "Primary (Use 1st)",
+                        2 to "Fallback 1 (Backup)",
+                        3 to "Fallback 2"
+                    ).forEach { (value, label) ->
+                        FilterChip(
+                            selected = priority == value,
+                            onClick = { priority = value },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = {
+                        baseUrl = it
+                        onClearDraftTest()
+                    },
+                    label = { Text("Server URL (auto-filled)") },
+                    supportingText = if (baseUrl != selectedType.defaultBaseUrl) {
+                        {
+                            TextButton(onClick = {
+                                baseUrl = selectedType.defaultBaseUrl
+                                onClearDraftTest()
+                            }) {
+                                Text("Reset to default URL")
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = timeoutText,
+                    onValueChange = { timeoutText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Timeout (ms, default 15000)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
@@ -1185,13 +1443,13 @@ private fun ProviderEditorDialog(
                         baseUrl,
                         apiKey,
                         model,
-                        priorityText.toIntOrNull() ?: 1,
+                        priority,
                         timeoutText.toLongOrNull() ?: 15_000L,
                         enabled
                     )
                 }
             ) {
-                Text("Save Encrypted")
+                Text("Save")
             }
         },
         dismissButton = {

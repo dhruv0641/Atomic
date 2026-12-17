@@ -54,7 +54,7 @@ class FailoverProviderCoordinator @Inject constructor(
         get() = _activeProvider.value?.name ?: "Friday Coordinator"
 
     override val supportsDirectAudioStream: Boolean
-        get() = _activeProvider.value?.type != ProviderType.OPENAI_COMPATIBLE_TEXT
+        get() = _activeProvider.value?.type?.usesDirectAudioStream != false
 
     override suspend fun connect(options: LiveSessionOptions): Flow<ProviderEvent> = channelFlow {
         closedByClient.set(false)
@@ -340,6 +340,8 @@ class FailoverProviderCoordinator @Inject constructor(
         return when (config.type) {
             ProviderType.GEMINI_LIVE -> GeminiLiveProvider(config, apiKey, okHttpClient)
             ProviderType.OPENAI_REALTIME -> OpenAiRealtimeProvider(config, apiKey, okHttpClient)
+            ProviderType.GEMINI_TEXT,
+            ProviderType.NVIDIA_NIM,
             ProviderType.OPENAI_COMPATIBLE_TEXT -> OpenAiCompatibleTextProvider(config, apiKey, okHttpClient)
         }
     }

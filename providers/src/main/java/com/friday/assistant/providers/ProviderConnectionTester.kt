@@ -82,6 +82,8 @@ class ProviderConnectionTester @Inject constructor(
                 apiKey = apiKey,
                 startNs = startNs
             )
+            ProviderType.GEMINI_TEXT,
+            ProviderType.NVIDIA_NIM,
             ProviderType.OPENAI_COMPATIBLE_TEXT -> testOpenAiCompatibleRest(
                 config = config,
                 apiKey = apiKey,
@@ -146,14 +148,14 @@ class ProviderConnectionTester @Inject constructor(
                 providerName = config.name,
                 success = true,
                 latencyMs = elapsedMs,
-                detail = "Connected to ${config.model} (${elapsedMs} ms)"
+                detail = "Key & Live connection OK for ${config.model} (${elapsedMs} ms)"
             )
             is ProviderEvent.Error -> ProviderTestResult(
                 providerId = config.id,
                 providerName = config.name,
                 success = false,
                 latencyMs = elapsedMs,
-                detail = SecretRedactor.redact(terminalEvent.message, listOf(apiKey))
+                detail = formatFriendlyError(config, null, terminalEvent.message, apiKey)
             )
             is ProviderEvent.Disconnected -> ProviderTestResult(
                 providerId = config.id,
@@ -191,41 +193,11 @@ class ProviderConnectionTester @Inject constructor(
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
 
-        val modelsUrl = normalizeModelsUrl(config.baseUrl)
+        val chatUrl = OpenAiCompatibleTextProvider.normalizeChatCompletionsUrl(config.baseUrl)
         try {
-            val modelsReq = Request.Builder()
-                .url(modelsUrl)
-                .header("Authorization", "Bearer $apiKey")
-                .get()
-                .build()
-            client.newCall(modelsReq).execute().use { resp ->
-                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                if (resp.isSuccessful) {
-                    return@withContext ProviderTestResult(
-                        providerId = config.id,
-                        providerName = config.name,
-                        success = true,
-                        latencyMs = elapsedMs,
-                        detail = "REST endpoint verified HTTP ${resp.code} (${elapsedMs} ms)"
-                    )
-                }
-                if (resp.code != 404 && resp.code != 405) {
-                    val body = resp.body.string().take(200)
-                    return@withContext ProviderTestResult(
-                        providerId = config.id,
-                        providerName = config.name,
-                        success = false,
-                        latencyMs = elapsedMs,
-                        detail = SecretRedactor.redact("HTTP ${resp.code}: $body", listOf(apiKey))
-                    )
-                }
-            }
-
-            // Fallback probe for OpenAI-compatible servers that do not expose /models
-            val chatUrl = OpenAiCompatibleTextProvider.normalizeChatCompletionsUrl(config.baseUrl)
             val bodyJson = buildJsonObject {
                 put("model", config.model.trim())
-                put("max_tokens", 1)
+                put("max_tokens", 8)
                 put("stream", false)
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
@@ -242,23 +214,62 @@ class ProviderConnectionTester @Inject constructor(
             client.newCall(chatReq).execute().use { resp ->
                 val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 if (resp.isSuccessful) {
-                    ProviderTestResult(
+                    return@withContext ProviderTestResult(
                         providerId = config.id,
                         providerName = config.name,
                         success = true,
                         latencyMs = elapsedMs,
-                        detail = "Chat completions verified HTTP ${resp.code} (${elapsedMs} ms)"
-                    )
-                } else {
-                    val body = resp.body.string().take(200)
-                    ProviderTestResult(
-                        providerId = config.id,
-                        providerName = config.name,
-                        success = false,
-                        latencyMs = elapsedMs,
-                        detail = SecretRedactor.redact("HTTP ${resp.code}: $body", listOf(apiKey))
+                        detail = "Key & model '${config.model}' verified (${elapsedMs} ms)"
                     )
                 }
+                val rawBody = resp.body.string().take(240)
+                if (resp.code == 400 && rawBody.contains("max_tokens", ignoreCase = true) &&
+                    rawBody.contains("max_completion_tokens", ignoreCase = true)
+                ) {
+                    val retryJson = buildJsonObject {
+                        put("model", config.model.trim())
+                        put("max_completion_tokens", 8)
+                        put("stream", false)
+                        put("messages", buildJsonArray {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", "ping")
+                            })
+                        })
+                    }
+                    val retryReq = Request.Builder()
+                        .url(chatUrl)
+                        .header("Authorization", "Bearer $apiKey")
+                        .post(json.encodeToString(JsonObject.serializer(), retryJson).toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
+                    client.newCall(retryReq).execute().use { retryResp ->
+                        val retryMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                        if (retryResp.isSuccessful) {
+                            return@withContext ProviderTestResult(
+                                providerId = config.id,
+                                providerName = config.name,
+                                success = true,
+                                latencyMs = retryMs,
+                                detail = "Key & model '${config.model}' verified (${retryMs} ms)"
+                            )
+                        }
+                        val retryBody = retryResp.body.string().take(240)
+                        return@withContext ProviderTestResult(
+                            providerId = config.id,
+                            providerName = config.name,
+                            success = false,
+                            latencyMs = retryMs,
+                            detail = formatFriendlyError(config, retryResp.code, retryBody, apiKey)
+                        )
+                    }
+                }
+                ProviderTestResult(
+                    providerId = config.id,
+                    providerName = config.name,
+                    success = false,
+                    latencyMs = elapsedMs,
+                    detail = formatFriendlyError(config, resp.code, rawBody, apiKey)
+                )
             }
         } catch (t: Throwable) {
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
@@ -273,13 +284,25 @@ class ProviderConnectionTester @Inject constructor(
         }
     }
 
-    private fun normalizeModelsUrl(baseUrl: String): String {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        return when {
-            trimmed.endsWith("/chat/completions", ignoreCase = true) ->
-                trimmed.removeSuffix("/chat/completions") + "/models"
-            trimmed.endsWith("/models", ignoreCase = true) -> trimmed
-            else -> "$trimmed/models"
+    private fun formatFriendlyError(
+        config: ProviderConfig,
+        httpCode: Int?,
+        rawMessage: String,
+        apiKey: String
+    ): String {
+        val clean = SecretRedactor.redact(rawMessage, listOf(apiKey)).trim()
+        if (config.type == ProviderType.GEMINI_LIVE &&
+            (clean.contains("bidiGenerateContent", ignoreCase = true) ||
+                clean.contains("not found for API version", ignoreCase = true))
+        ) {
+            return "Model '${config.model}' doesn't support Gemini Live voice. Pick 'gemini-live-1' or 'gemini-4-live', or switch provider type to 'Gemini Text'."
+        }
+        return when (httpCode) {
+            401 -> "Invalid API key (HTTP 401). Check your key and try again."
+            403 -> "Access denied (HTTP 403). Your key may not have access to '${config.model}'."
+            404 -> "Model '${config.model}' or endpoint URL not found (HTTP 404). Check the model name."
+            429 -> "Rate limit or quota reached (HTTP 429). Wait a moment or set another provider as Primary."
+            else -> if (httpCode != null) "HTTP $httpCode: $clean" else clean
         }
     }
 

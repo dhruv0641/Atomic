@@ -55,12 +55,18 @@ data class InstalledAppInfo(
     val isHardBlocked: Boolean
 )
 
+data class DraftProviderTestState(
+    val isTesting: Boolean = false,
+    val result: ProviderTestResult? = null
+)
+
 data class SettingsUiState(
     val settings: FridaySettings = FridaySettings(),
     val providers: List<ProviderView> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val testingProviderIds: Set<String> = emptySet(),
     val providerTestResults: Map<String, ProviderTestResult> = emptyMap(),
+    val draftProviderTest: DraftProviderTestState = DraftProviderTestState(),
     val statusBanner: String? = null,
     val exportedBackupJson: String? = null,
     val systemIntegration: SystemIntegrationSnapshot = SystemIntegrationSnapshot(),
@@ -72,6 +78,7 @@ private data class SettingsAuxState(
     val apps: List<InstalledAppInfo>,
     val testingIds: Set<String>,
     val testResults: Map<String, ProviderTestResult>,
+    val draftTest: DraftProviderTestState,
     val banner: String?,
     val backupJson: String?,
     val systemIntegration: SystemIntegrationSnapshot
@@ -94,6 +101,7 @@ class SettingsViewModel @Inject constructor(
     private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     private val testingProviderIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val providerTestResultsFlow = MutableStateFlow<Map<String, ProviderTestResult>>(emptyMap())
+    private val draftProviderTestFlow = MutableStateFlow(DraftProviderTestState())
     private val statusBannerFlow = MutableStateFlow<String?>(null)
     private val exportedBackupJsonFlow = MutableStateFlow<String?>(null)
     private val systemIntegrationFlow = MutableStateFlow(OxygenOsGuideHelper.inspect(context))
@@ -106,6 +114,7 @@ class SettingsViewModel @Inject constructor(
         installedAppsFlow,
         testingProviderIdsFlow,
         providerTestResultsFlow,
+        draftProviderTestFlow,
         statusBannerFlow,
         exportedBackupJsonFlow,
         systemIntegrationFlow
@@ -115,9 +124,10 @@ class SettingsViewModel @Inject constructor(
             apps = values[0] as List<InstalledAppInfo>,
             testingIds = values[1] as Set<String>,
             testResults = values[2] as Map<String, ProviderTestResult>,
-            banner = values[3] as String?,
-            backupJson = values[4] as String?,
-            systemIntegration = values[5] as SystemIntegrationSnapshot
+            draftTest = values[3] as DraftProviderTestState,
+            banner = values[4] as String?,
+            backupJson = values[5] as String?,
+            systemIntegration = values[6] as SystemIntegrationSnapshot
         )
     }
 
@@ -138,6 +148,7 @@ class SettingsViewModel @Inject constructor(
             installedApps = aux.apps,
             testingProviderIds = aux.testingIds,
             providerTestResults = aux.testResults,
+            draftProviderTest = aux.draftTest,
             statusBanner = aux.banner,
             exportedBackupJson = aux.backupJson,
             systemIntegration = aux.systemIntegration,
@@ -206,7 +217,7 @@ class SettingsViewModel @Inject constructor(
         enabled: Boolean
     ) {
         if (name.isBlank() || baseUrl.isBlank() || model.isBlank()) {
-            statusBannerFlow.value = "Name, Base URL, and Model are required."
+            statusBannerFlow.value = "Please fill in Provider Name, Model, and Server URL."
             return
         }
         viewModelScope.launch {
@@ -222,7 +233,78 @@ class SettingsViewModel @Inject constructor(
             )
             providerRepository.saveProvider(config, apiKey.takeIf { it.isNotBlank() })
             providerTestResultsFlow.update { it - config.id }
-            statusBannerFlow.value = "Saved ${config.name} (API key encrypted in Android Keystore)."
+            draftProviderTestFlow.value = DraftProviderTestState()
+            val roleLabel = if (config.priority == 1) "Primary" else "Fallback #${config.priority - 1}"
+            statusBannerFlow.value = "Saved ${config.name} as $roleLabel (API key encrypted on device)."
+        }
+    }
+
+    fun clearDraftProviderTest() {
+        draftProviderTestFlow.value = DraftProviderTestState()
+    }
+
+    fun testDraftProvider(
+        existingId: String?,
+        name: String,
+        type: ProviderType,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        timeoutMs: Long
+    ) {
+        if (draftProviderTestFlow.value.isTesting) return
+        if (baseUrl.isBlank() || model.isBlank()) {
+            draftProviderTestFlow.value = DraftProviderTestState(
+                isTesting = false,
+                result = ProviderTestResult(
+                    providerId = existingId ?: "draft",
+                    providerName = name.ifBlank { type.shortLabel },
+                    success = false,
+                    latencyMs = 0L,
+                    detail = "Enter a Model name and Server URL first."
+                )
+            )
+            return
+        }
+        viewModelScope.launch {
+            draftProviderTestFlow.value = DraftProviderTestState(isTesting = true, result = null)
+            try {
+                val draftConfig = ProviderConfig(
+                    id = existingId ?: "draft-test",
+                    name = name.trim().ifBlank { type.defaultName },
+                    type = type,
+                    baseUrl = baseUrl.trim(),
+                    model = model.trim(),
+                    timeoutMs = timeoutMs.coerceIn(2_000L, 60_000L)
+                )
+                val result = providerConnectionTester.testProvider(
+                    config = draftConfig,
+                    apiKeyOverride = apiKey.takeIf { it.isNotBlank() }
+                )
+                draftProviderTestFlow.value = DraftProviderTestState(isTesting = false, result = result)
+            } catch (t: Throwable) {
+                draftProviderTestFlow.value = DraftProviderTestState(
+                    isTesting = false,
+                    result = ProviderTestResult(
+                        providerId = existingId ?: "draft",
+                        providerName = name.ifBlank { type.shortLabel },
+                        success = false,
+                        latencyMs = 0L,
+                        detail = t.message ?: "Key test failed."
+                    )
+                )
+            }
+        }
+    }
+
+    fun setProviderPriority(providerId: String, targetPriority: Int) {
+        viewModelScope.launch {
+            providerRepository.setProviderPriorityRole(providerId, targetPriority)
+            statusBannerFlow.value = if (targetPriority == 1) {
+                "Updated Primary AI provider."
+            } else {
+                "Moved provider to Fallback #${targetPriority - 1}."
+            }
         }
     }
 

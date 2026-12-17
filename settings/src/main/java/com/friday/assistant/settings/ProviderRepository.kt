@@ -56,10 +56,22 @@ class ProviderRepository(
         )
         val existingList = providerConfigs.first()
         val isUpdate = existingList.any { it.id == sanitizedConfig.id }
-        val updatedList = existingList
+        val others = existingList
             .filterNot { it.id == sanitizedConfig.id }
-            .plus(sanitizedConfig)
             .sortedWith(compareBy<ProviderConfig> { it.priority }.thenBy { it.name.lowercase() })
+
+        val updatedList = if (others.any { it.priority == sanitizedConfig.priority }) {
+            val targetIdx = (sanitizedConfig.priority - 1).coerceIn(0, others.size)
+            val reordered = others.toMutableList().apply {
+                add(targetIdx, sanitizedConfig)
+            }
+            reordered.mapIndexed { index, item ->
+                item.copy(priority = index + 1)
+            }
+        } else {
+            others.plus(sanitizedConfig)
+                .sortedWith(compareBy<ProviderConfig> { it.priority }.thenBy { it.name.lowercase() })
+        }
 
         dataStore.edit { prefs ->
             prefs[PROVIDERS_JSON_KEY] = json.encodeToString(updatedList)
@@ -79,6 +91,30 @@ class ProviderRepository(
                 category = "PROVIDERS",
                 action = if (isUpdate) "PROVIDER_UPDATED" else "PROVIDER_ADDED",
                 summary = "${sanitizedConfig.name} (${sanitizedConfig.model})",
+                riskLevel = RiskLevel.LOW,
+                outcome = "SUCCESS"
+            )
+        )
+    }
+
+    suspend fun setProviderPriorityRole(providerId: String, targetPriority: Int) {
+        val existingList = providerConfigs.first()
+            .sortedWith(compareBy<ProviderConfig> { it.priority }.thenBy { it.name.lowercase() })
+        val target = existingList.firstOrNull { it.id == providerId } ?: return
+        val others = existingList.filterNot { it.id == providerId }.toMutableList()
+        val targetIdx = (targetPriority - 1).coerceIn(0, others.size)
+        others.add(targetIdx, target)
+        val reordered = others.mapIndexed { index, item ->
+            item.copy(priority = index + 1)
+        }
+        dataStore.edit { prefs ->
+            prefs[PROVIDERS_JSON_KEY] = json.encodeToString(reordered)
+        }
+        auditLogger?.log(
+            AuditEvent(
+                category = "PROVIDERS",
+                action = "PROVIDER_PRIORITY_CHANGED",
+                summary = "${target.name} moved to priority ${targetIdx + 1}",
                 riskLevel = RiskLevel.LOW,
                 outcome = "SUCCESS"
             )

@@ -481,7 +481,7 @@ fun HomeScreen(
                 ) {
                     Text(
                         text = if (activeProviders.isEmpty()) {
-                            "Add Gemini Live, OpenAI Realtime, or an OpenAI-compatible API in Settings to start talking."
+                            "Add Gemini, NVIDIA, or OpenAI in Settings to start talking."
                         } else {
                             "Hold Push to Talk, tap Mic, or type below. Barge-in is active while Friday speaks."
                         },

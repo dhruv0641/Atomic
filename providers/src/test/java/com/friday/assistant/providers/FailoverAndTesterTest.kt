@@ -307,6 +307,101 @@ class FailoverAndTesterTest {
         }
     }
 
+    @Test
+    fun `nvidia nim and gemini text stream without JsonNull artifacts and support draft key test`() = runBlocking {
+        withTimeout(20_000L) {
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = createRepo(repoScope)
+            val audit = RecordingAuditLogger()
+            val tester = ProviderConnectionTester(repo, testClient(), audit)
+
+            // 1. Draft key test for NVIDIA NIM without saving first
+            val nvidiaServer = newServer()
+            nvidiaServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"ok"}}]}"""))
+            nvidiaServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n" +
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from NVIDIA\"}}]}\n\n" +
+                            "data: [DONE]\n\n"
+                    )
+            )
+            val nvKey = "nvapi-TestNvidiaSecretKey987654"
+            val nvConfig = ProviderConfig(
+                id = "draft-nv",
+                name = "NVIDIA NIM",
+                type = ProviderType.NVIDIA_NIM,
+                baseUrl = nvidiaServer.url("/v1").toString(),
+                model = "meta/llama-3.3-70b-instruct",
+                priority = 1,
+                timeoutMs = 5_000L
+            )
+            val draftRes = tester.testProvider(nvConfig, apiKeyOverride = nvKey)
+            assertTrue("Draft NVIDIA key test should pass: ${draftRes.detail}", draftRes.success)
+
+            // 2. Friendly Gemini Live model mismatch message
+            val badGeminiServer = newServer()
+            badGeminiServer.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        webSocket.close(1008, "models/gemini-3.5-flash-lite is not supported for bidiGenerateContent")
+                    }
+                })
+            )
+            val gKey = "AIzaSyGeminiLiveMismatch12345"
+            val badGemini = ProviderConfig(
+                id = "g-bad",
+                name = "Gemini Live",
+                type = ProviderType.GEMINI_LIVE,
+                baseUrl = "ws://${badGeminiServer.hostName}:${badGeminiServer.port}/ws",
+                model = "gemini-3.5-flash-lite",
+                timeoutMs = 5_000L
+            )
+            val badRes = tester.testProvider(badGemini, apiKeyOverride = gKey)
+            assertFalse(badRes.success)
+            assertTrue(
+                "Error message should suggest Gemini Text: ${badRes.detail}",
+                badRes.detail.contains("Gemini Text")
+            )
+
+            // 3. Streaming SSE with content: null must not emit literal "null"
+            repo.saveProvider(nvConfig, nvKey)
+            val coordinator = FailoverProviderCoordinator(repo, testClient(), SessionResumptionStore(), audit)
+            val events = CopyOnWriteArrayList<ProviderEvent>()
+            val job = launch {
+                coordinator.connect(
+                    LiveSessionOptions(
+                        model = "",
+                        systemInstruction = "Be concise.",
+                        voiceName = "Default",
+                        languageBcp47 = "en-IN"
+                    )
+                ).collect { events += it }
+            }
+            while (events.none { it is ProviderEvent.Connected }) {
+                kotlinx.coroutines.delay(25L)
+            }
+            coordinator.sendUserText("Hi")
+            while (events.none { it is ProviderEvent.TurnCompleted }) {
+                kotlinx.coroutines.delay(25L)
+            }
+            coordinator.disconnect()
+            job.join()
+
+            val assistantTexts = events.filterIsInstance<ProviderEvent.TranscriptDelta>()
+                .filter { !it.isUser }
+                .joinToString("") { it.text }
+            assertFalse("Must never emit literal 'null' from JsonNull delta", assistantTexts.contains("null"))
+            assertTrue(assistantTexts.contains("Hello from NVIDIA"))
+        } finally {
+            repoScope.cancel()
+        }
+        }
+    }
+
     private fun createRepo(scope: CoroutineScope): ProviderRepository {
         val dir = tempFolder.newFolder("ds_${System.nanoTime()}")
         val ds = PreferenceDataStoreFactory.create(scope = scope) { File(dir, "providers.preferences_pb") }
