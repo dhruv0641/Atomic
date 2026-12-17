@@ -9,13 +9,17 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import androidx.core.app.NotificationManagerCompat
 import com.friday.assistant.R
 
 data class SystemIntegrationSnapshot(
     val isIgnoringBatteryOptimizations: Boolean = false,
     val canDrawOverlays: Boolean = false,
     val isAssistantRoleAvailable: Boolean = false,
-    val isDefaultAssistant: Boolean = false
+    val isDefaultAssistant: Boolean = false,
+    val isNotificationListenerEnabled: Boolean = false,
+    val isAccessibilityEnabled: Boolean = false
 )
 
 object OxygenOsGuideHelper {
@@ -25,12 +29,25 @@ object OxygenOsGuideHelper {
         val roleManager = context.getSystemService(RoleManager::class.java)
         val roleAvailable = roleManager?.isRoleAvailable(RoleManager.ROLE_ASSISTANT) == true
         val roleHeld = roleAvailable && roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+        val notifEnabled = NotificationManagerCompat.getEnabledListenerPackages(context)
+            .contains(context.packageName)
+        val a11yManager = context.getSystemService(AccessibilityManager::class.java)
+        val expectedA11yId = ComponentName(context, FridayAccessibilityService::class.java).flattenToString()
+        val expectedA11yShort = ComponentName(context, FridayAccessibilityService::class.java).flattenToShortString()
+        val a11yEnabled = a11yManager
+            ?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            ?.any { info ->
+                info.id == expectedA11yId || info.id == expectedA11yShort ||
+                    info.resolveInfo?.serviceInfo?.name == FridayAccessibilityService::class.java.name
+            } == true
         return SystemIntegrationSnapshot(
             isIgnoringBatteryOptimizations =
                 powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true,
             canDrawOverlays = Settings.canDrawOverlays(context),
             isAssistantRoleAvailable = roleAvailable,
-            isDefaultAssistant = roleHeld
+            isDefaultAssistant = roleHeld,
+            isNotificationListenerEnabled = notifEnabled,
+            isAccessibilityEnabled = a11yEnabled
         )
     }
 
@@ -51,6 +68,12 @@ object OxygenOsGuideHelper {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         )
+
+    fun buildNotificationListenerSettingsIntent(): Intent =
+        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+
+    fun buildAccessibilitySettingsIntent(): Intent =
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
 
     fun buildAssistantRoleIntent(context: Context): Intent {
         val roleManager = context.getSystemService(RoleManager::class.java)

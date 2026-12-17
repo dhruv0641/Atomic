@@ -2,4 +2,6 @@
     <string name="app_name">Friday</string>
     <string name="tile_label_friday">Friday</string>
     <string name="widget_description">Quick voice talk, wake toggle, and emergency stop for Friday.</string>
+    <string name="accessibility_service_summary">Allowlisted screen control only</string>
+    <string name="accessibility_service_description">Allows Friday to read UI elements and perform step-by-step clicks or text entry strictly inside apps you add to your Screen Control Allowlist. Google Pay, banking, UPI, authenticators, password managers, and system settings are permanently blocked in code.</string>
 </resources>

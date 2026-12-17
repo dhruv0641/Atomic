@@ -463,6 +463,16 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (sys.isIgnoringBatteryOptimizations) FridayGreen else FridayAmber
                 )
+                Text(
+                    text = "Notification Access: ${if (sys.isNotificationListenerEnabled) "Enabled" else "Not enabled"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (sys.isNotificationListenerEnabled) FridayGreen else FridayAmber
+                )
+                Text(
+                    text = "Accessibility Screen Control: ${if (sys.isAccessibilityEnabled) "Enabled (Allowlist-only)" else "Not enabled"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (sys.isAccessibilityEnabled) FridayGreen else FridayAmber
+                )
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -492,6 +502,28 @@ fun SettingsScreen(
                         }
                     ) {
                         Text(if (sys.canDrawOverlays) "Overlay Settings" else "Allow Floating Stop")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildNotificationListenerSettingsIntent()
+                                )
+                            }
+                        }
+                    ) {
+                        Text(if (sys.isNotificationListenerEnabled) "Notification Access (On)" else "Enable Notification Access")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildAccessibilitySettingsIntent()
+                                )
+                            }
+                        }
+                    ) {
+                        Text(if (sys.isAccessibilityEnabled) "Accessibility (On)" else "Enable Accessibility")
                     }
                 }
 

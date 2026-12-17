@@ -8,10 +8,14 @@ import com.friday.assistant.tools.core.ForgetMemoryTool
 import com.friday.assistant.tools.core.MediaControlTool
 import com.friday.assistant.tools.core.NavigationTool
 import com.friday.assistant.tools.core.OpenAppTool
+import com.friday.assistant.tools.core.ReadNotificationsTool
 import com.friday.assistant.tools.core.RecallMemoryTool
 import com.friday.assistant.tools.core.RememberFactTool
 import com.friday.assistant.tools.core.ReminderTool
+import com.friday.assistant.tools.core.ReplyNotificationTool
+import com.friday.assistant.tools.core.ScreenControlTool
 import com.friday.assistant.tools.core.SendSmsTool
+import com.friday.assistant.tools.core.SocialMessageTool
 import com.friday.assistant.tools.core.TorchTool
 import com.friday.assistant.tools.core.VolumeTool
 import dagger.Binds
@@ -37,4 +41,8 @@ abstract class ToolsModule {
     @Binds @IntoSet abstract fun bindRememberFactTool(impl: RememberFactTool): FridayTool
     @Binds @IntoSet abstract fun bindRecallMemoryTool(impl: RecallMemoryTool): FridayTool
     @Binds @IntoSet abstract fun bindForgetMemoryTool(impl: ForgetMemoryTool): FridayTool
+    @Binds @IntoSet abstract fun bindReadNotificationsTool(impl: ReadNotificationsTool): FridayTool
+    @Binds @IntoSet abstract fun bindReplyNotificationTool(impl: ReplyNotificationTool): FridayTool
+    @Binds @IntoSet abstract fun bindScreenControlTool(impl: ScreenControlTool): FridayTool
+    @Binds @IntoSet abstract fun bindSocialMessageTool(impl: SocialMessageTool): FridayTool
 }

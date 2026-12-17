@@ -51,7 +51,10 @@ object ScreenControlPolicy {
         "com.android.settings",
         "com.android.systemui",
         "com.google.android.packageinstaller",
-        "com.android.packageinstaller"
+        "com.android.packageinstaller",
+        "com.oplus.safecenter",
+        "com.coloros.safecenter",
+        "com.oplus.settings"
     ).minus("com.whatsapp.w4b").minus("in.amazon.mShop.android.shopping")
 
     val hardBlockedKeywords: Set<String> = setOf(

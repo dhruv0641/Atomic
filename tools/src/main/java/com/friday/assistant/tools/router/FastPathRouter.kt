@@ -37,6 +37,10 @@ object FastPathRouter {
         matchReminder(cleaned, lower)?.let { return it }
         matchMemory(cleaned, lower)?.let { return it }
         matchCalendar(cleaned, lower)?.let { return it }
+        matchReadNotifications(lower)?.let { return it }
+        matchNotificationReply(cleaned)?.let { return it }
+        matchScreenControl(lower)?.let { return it }
+        matchSocialMessage(cleaned)?.let { return it }
         matchCall(cleaned, lower)?.let { return it }
         matchSms(cleaned)?.let { return it }
         matchNavigation(cleaned)?.let { return it }
@@ -400,6 +404,114 @@ object FastPathRouter {
                     actionCategory = ActionCategory.DELETE,
                     riskLevel = RiskLevel.HIGH,
                     displaySummary = "Forget memory: $query"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchReadNotifications(lower: String): FastPathMatch? {
+        if (Regex("\\b(read|check|show|any|what(?:'s| are))\\s+(?:(?:my|the|any|recent|latest|unread)\\s+)*notifications?\\b")
+                .containsMatchIn(lower) ||
+            lower == "notifications" || lower == "my notifications"
+        ) {
+            return FastPathMatch(
+                toolName = "read_notifications",
+                args = buildJsonObject { put("limit", 5) },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Read notifications"
+            )
+        }
+        return null
+    }
+
+    private fun matchNotificationReply(cleaned: String): FastPathMatch? {
+        val m = Regex(
+            "^(?:please\\s+)?reply\\s+(?:to\\s+)?(.+?)\\s+(?:saying|that|:)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+        val target = m.groupValues[1].trim()
+        val body = m.groupValues[2].trim()
+        if (body.isBlank()) return null
+        val cleanTarget = target
+            .replace(Regex("^(?:the\\s+)?notification(?:\\s+from)?\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return FastPathMatch(
+            toolName = "reply_notification",
+            args = buildJsonObject {
+                if (cleanTarget.isNotBlank()) put("query", cleanTarget)
+                put("message", body)
+            },
+            actionCategory = ActionCategory.SEND_MESSAGE,
+            riskLevel = RiskLevel.HIGH,
+            displaySummary = "Reply to ${cleanTarget.ifBlank { "notification" }}: $body"
+        )
+    }
+
+    private fun matchScreenControl(lower: String): FastPathMatch? {
+        if (Regex("^(?:read\\s+(?:the\\s+)?screen|what(?:'s| is)\\s+on\\s+(?:my|the)\\s+screen)$")
+                .matches(lower)
+        ) {
+            return FastPathMatch(
+                toolName = "screen_control",
+                args = buildJsonObject { put("action", "read_screen") },
+                actionCategory = ActionCategory.SCREEN_STEP,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Read current screen"
+            )
+        }
+        return null
+    }
+
+    private fun matchSocialMessage(cleaned: String): FastPathMatch? {
+        // WhatsApp message: "send whatsapp to Alice saying Hello" / "whatsapp Alice saying Hello"
+        val waMatch = Regex(
+            "^(?:please\\s+)?(?:send\\s+(?:a\\s+)?)?whatsapp\\s+(?:message\\s+)?(?:to\\s+)?([a-zA-Z0-9+\\-() ]+?)\\s+(?:saying|that|:)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (waMatch != null) {
+            val recipient = waMatch.groupValues[1].trim()
+            val body = waMatch.groupValues[2].trim()
+            if (recipient.isNotBlank() && body.isNotBlank()) {
+                val digitsOnly = recipient.replace(Regex("[\\s\\-()]"), "")
+                val isPhone = Regex("^\\+?\\d{4,15}$").matches(digitsOnly)
+                return FastPathMatch(
+                    toolName = "social_message",
+                    args = buildJsonObject {
+                        put("platform", "whatsapp")
+                        put("action", "send_message")
+                        if (isPhone) put("phone_number", digitsOnly) else put("recipient_query", recipient)
+                        put("message", body)
+                    },
+                    actionCategory = ActionCategory.SEND_MESSAGE,
+                    riskLevel = RiskLevel.HIGH,
+                    displaySummary = "WhatsApp to $recipient: $body"
+                )
+            }
+        }
+
+        // Instagram / Facebook post or draft: "draft instagram post saying ..." / "facebook post saying ..."
+        val socialPostMatch = Regex(
+            "^(?:please\\s+)?(?:draft|create|write|open)\\s+(?:an?\\s+)?(instagram|facebook)\\s+(post|message|draft)(?:\\s+(?:saying|that|:)\\s+|\\s+)(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (socialPostMatch != null) {
+            val platform = socialPostMatch.groupValues[1].lowercase()
+            val kind = socialPostMatch.groupValues[2].lowercase()
+            val body = socialPostMatch.groupValues[3].trim()
+            if (body.isNotBlank()) {
+                val action = if (kind == "post") "create_post" else "draft"
+                return FastPathMatch(
+                    toolName = "social_message",
+                    args = buildJsonObject {
+                        put("platform", platform)
+                        put("action", action)
+                        put("message", body)
+                    },
+                    actionCategory = ActionCategory.SEND_MESSAGE,
+                    riskLevel = RiskLevel.HIGH,
+                    displaySummary = "${platform.replaceFirstChar { it.uppercase() }} $kind: $body"
                 )
             }
         }

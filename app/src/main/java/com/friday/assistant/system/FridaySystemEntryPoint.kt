@@ -1,5 +1,7 @@
 package com.friday.assistant.system
 
+import com.friday.assistant.automation.NotificationStore
+import com.friday.assistant.automation.ScreenAutomationEngine
 import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.metrics.LatencyTracker
 import com.friday.assistant.settings.SettingsRepository
@@ -21,4 +23,6 @@ interface FridaySystemEntryPoint {
     fun liveAsrSession(): LiveAsrSession
     fun latencyTracker(): LatencyTracker
     fun auditLogger(): AuditLogger
+    fun notificationStore(): NotificationStore
+    fun screenAutomationEngine(): ScreenAutomationEngine
 }

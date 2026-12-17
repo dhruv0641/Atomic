@@ -42,7 +42,9 @@ private enum class SpecialActionType {
     NONE,
     OVERLAY,
     DEFAULT_ASSISTANT,
-    BATTERY_OPTIMIZATION
+    BATTERY_OPTIMIZATION,
+    NOTIFICATION_LISTENER,
+    ACCESSIBILITY
 }
 
 private data class PermissionExplanation(
@@ -111,12 +113,16 @@ private val permissionCatalog = listOf(
     PermissionExplanation(
         title = "Notification Access",
         phase = "Phase 6",
-        reason = "Reads incoming notifications (treated as untrusted data) and sends Direct Reply via RemoteInput after your confirmation."
+        reason = "Reads incoming notifications (treated as untrusted data) and sends Direct Reply via RemoteInput after your confirmation.",
+        specialAction = SpecialActionType.NOTIFICATION_LISTENER,
+        buttonLabel = "Open Notification Access"
     ),
     PermissionExplanation(
         title = "Accessibility Service (Allowlisted Apps Only)",
         phase = "Phase 6",
-        reason = "Reads the UI tree and performs step-by-step actions strictly on apps you allowlist. Financial, UPI, authenticator, and password apps are permanently blocked."
+        reason = "Reads the UI tree and performs step-by-step actions strictly on apps you allowlist. Financial, UPI, authenticator, and password apps are permanently blocked.",
+        specialAction = SpecialActionType.ACCESSIBILITY,
+        buttonLabel = "Open Accessibility Settings"
     )
 )
 
@@ -181,6 +187,8 @@ fun PermissionsOnboardingScreen(
                 SpecialActionType.OVERLAY -> sysSnapshot.canDrawOverlays
                 SpecialActionType.DEFAULT_ASSISTANT -> sysSnapshot.isDefaultAssistant
                 SpecialActionType.BATTERY_OPTIMIZATION -> sysSnapshot.isIgnoringBatteryOptimizations
+                SpecialActionType.NOTIFICATION_LISTENER -> sysSnapshot.isNotificationListenerEnabled
+                SpecialActionType.ACCESSIBILITY -> sysSnapshot.isAccessibilityEnabled
                 SpecialActionType.NONE -> false
             }
             val isGranted = runtimeGranted || specialGranted
@@ -238,6 +246,10 @@ fun PermissionsOnboardingScreen(
                                         OxygenOsGuideHelper.buildAssistantRoleIntent(context)
                                     SpecialActionType.BATTERY_OPTIMIZATION ->
                                         OxygenOsGuideHelper.buildBatteryOptimizationIntent(context)
+                                    SpecialActionType.NOTIFICATION_LISTENER ->
+                                        OxygenOsGuideHelper.buildNotificationListenerSettingsIntent()
+                                    SpecialActionType.ACCESSIBILITY ->
+                                        OxygenOsGuideHelper.buildAccessibilitySettingsIntent()
                                     SpecialActionType.NONE -> return@OutlinedButton
                                 }
                                 runCatching { settingsLauncher.launch(intent) }

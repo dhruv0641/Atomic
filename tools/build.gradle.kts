@@ -22,6 +22,8 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":settings"))
+    implementation(project(":automation"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
@@ -31,4 +33,5 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.androidx.datastore.preferences)
 }

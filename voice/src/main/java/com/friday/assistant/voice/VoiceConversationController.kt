@@ -1032,7 +1032,7 @@ class VoiceConversationController @Inject constructor(
 
         // Step 2: Code-enforced ConfirmationPolicy gate (calls, messages, posts, deletes, installs, account changes)
         val rules = settings.confirmationRules
-        val needsConfirmation = ConfirmationPolicy.requiresConfirmation(
+        val needsConfirmation = prep.forceConfirmation || ConfirmationPolicy.requiresConfirmation(
             category = tool.actionCategory,
             riskLevel = tool.riskLevel,
             confirmCalls = rules.confirmCalls,

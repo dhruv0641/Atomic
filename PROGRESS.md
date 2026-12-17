@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase 5 Complete — Proceeding to Phase 6 (Notifications, Screen Control Allowlist & Messaging Drafts).
+**Current Milestone:** Phase 6 Complete — Proceeding to Phase 7 (Remote MCP & Built-in Plugin Interface).
 
 ---
 
@@ -16,8 +16,8 @@
 | **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | Passed | `b6913ff` |
 | **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Passed | `b4028ea` |
 | **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Passed | `aaf1b31` |
-| **P5** | Encrypted SQLCipher memory & conversation history, PII/credential sanitizer, Private Mode, Memory/History UI | Passed | Pending commit |
-| **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Pending | — |
+| **P5** | Encrypted SQLCipher memory & conversation history, PII/credential sanitizer, Private Mode, Memory/History UI | Passed | `d861a18` |
+| **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Passed | Pending commit |
 | **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Pending | — |
 | **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery test, signed release APK, README | Pending | — |
 
@@ -109,6 +109,14 @@
   1. `Phase5MemoryPrivateModeInstrumentedTest#sqlCipherMigratesV1ToV2AndEncryptsMemoryAndHistory`: Verified non-destructive SQLCipher v1→v2 `MIGRATION_1_2` preserves v1 `audit_logs`, encrypts `memory_items` and `conversation_history` (verified non-plaintext SQLite file header), enforces PII redaction in `RememberFactTool` / `RecallMemoryTool` / JSON export, blocks all memory & conversation writes and pauses recall in **Private Mode**, and enforces HIGH-risk confirmation + deletion in `ForgetMemoryTool`.
 - **Secret scan:** `0` leaked `sk-`, `AIza`, or `Authorization: Bearer` tokens in `logcat`.
 
+### Phase 6 (Notifications, Screen Control Allowlist & Social Messaging Drafts)
+- **Unit tests (`55 passed, 0 failed`):** Added 3 tests across `:automation` (`NotificationAndScreenPolicyTest`, 2 tests) and `:tools` (`FastPathPhase6Test`, 1 test) covering `NotificationExtractor` secret redaction + `UntrustedSource.NOTIFICATION` wrapping + `RemoteInput` extraction, `ScreenControlPolicy` allowlist + OxygenOS/banking/password hard-blocks + `AutomationLimits(15, 2)` + sensitive UI target confirmation gating, and offline fast-path routing for notifications, screen control, and WhatsApp/Instagram/Facebook messaging without breaking `"open whatsapp"`.
+- **Instrumented suite on OnePlus 12 (`15 passed, 0 failed, 0 skipped` across Phases 1–6 non-spike tests in `63.862 s`):**
+  1. `Phase6AutomationAndSocialInstrumentedTest#notificationReadAndRemoteInputReplyWorkWithConfirmationAndUntrustedTagging`: Verified `ReadNotificationsTool` `UntrustedData` wrapping + secret redaction and end-to-end `RemoteInput` `BroadcastReceiver` Direct Reply delivery gated by `ConfirmationPolicy`.
+  2. `Phase6AutomationAndSocialInstrumentedTest#screenControlAndSocialToolsEnforceAllowlistHardBlocksAndConfirmation`: Verified `ScreenControlTool` allowlist, hard-blocked `com.oplus.safecenter` / banking packages, `forceConfirmation` on sensitive targets (`Send`, `Pay`, `Delete`), and `SocialMessageTool` high-risk draft confirmation for WhatsApp / Instagram / Facebook.
+  3. `Phase6AutomationAndSocialInstrumentedTest#manifestDeclaresNotificationListenerAndAccessibilityServices`: Verified `FridayNotificationListenerService` and `FridayAccessibilityService` declarations in `AndroidManifest.xml`.
+- **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
+
 ---
 
 ## Failed Tests
@@ -117,5 +125,5 @@
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, and Phase 5 Memory / Private Mode UI & voice checks.
-- **Phases P6–P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, and Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks.
+- **Phases P7–P8:** Not yet implemented or tested.

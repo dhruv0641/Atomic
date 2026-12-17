@@ -17,7 +17,8 @@ data class ToolPreparationResult(
     val confirmationSummary: String? = null,
     val readBackPrompt: String? = null,
     val candidates: List<ToolCandidate> = emptyList(),
-    val failureMessage: String? = null
+    val failureMessage: String? = null,
+    val forceConfirmation: Boolean = false
 )
 
 data class ToolExecutionResult(
