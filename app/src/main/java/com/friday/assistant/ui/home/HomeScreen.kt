@@ -93,6 +93,7 @@ fun HomeScreen(
     wakeState: WakeRuntimeSnapshot,
     wakeDiagnostics: WakeCaptureDiagnostics,
     onToggleWakeWord: () -> Unit,
+    onTogglePrivateMode: () -> Unit,
     onPushToTalkStart: () -> Unit,
     onPushToTalkStop: () -> Unit,
     onToggleTapToTalk: () -> Unit,
@@ -286,6 +287,21 @@ fun HomeScreen(
                     text = wakeChipLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = wakeChipColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+
+            val privateActive = uiState.settings.privateMode
+            val privateChipColor = if (privateActive) FridayAmber else MaterialTheme.colorScheme.onSurfaceVariant
+            Surface(
+                onClick = onTogglePrivateMode,
+                color = privateChipColor.copy(alpha = if (privateActive) 0.18f else 0.10f),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Text(
+                    text = if (privateActive) "Private Mode: ON" else "Private: Off",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = privateChipColor,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }

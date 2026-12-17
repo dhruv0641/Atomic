@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +112,7 @@ fun SettingsScreen(
     var editingProvider by remember { mutableStateOf<ProviderView?>(null) }
     var showAllowlistPicker by remember { mutableStateOf(false) }
     var showBlockedListDialog by remember { mutableStateOf(false) }
+    var showWipeAllDataDialog by remember { mutableStateOf(false) }
 
     var assistantNameInput by remember(uiState.settings.assistantName) {
         mutableStateOf(uiState.settings.assistantName)
@@ -536,6 +538,62 @@ fun SettingsScreen(
             }
         }
 
+        // 5b. Memory & Private Mode
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Memory & Privacy",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Private Mode (Incognito)", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = "Pauses all writes to encrypted memory and conversation history.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.privateMode,
+                        onCheckedChange = viewModel::setPrivateMode
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Long-Term Memory", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = "Remember preferences, aliases, and routines in SQLCipher storage.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.memoryEnabled,
+                        onCheckedChange = viewModel::setMemoryEnabled
+                    )
+                }
+                TextButton(onClick = { showWipeAllDataDialog = true }) {
+                    Text("Wipe All Memories, History & Audit Log", color = FridayRed)
+                }
+            }
+        }
+
         // 6. Battery, Theme & Backup (Keys Excluded)
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -646,6 +704,30 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showBlockedListDialog = false }) {
                     Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showWipeAllDataDialog) {
+        AlertDialog(
+            onDismissRequest = { showWipeAllDataDialog = false },
+            title = { Text("Wipe All Encrypted Data?") },
+            text = { Text("Deletes all saved memories, conversation history, and audit log entries. Configured providers and API keys in Android Keystore are preserved.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.wipeAllStoredData()
+                        showWipeAllDataDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = FridayRed)
+                ) {
+                    Text("Wipe All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWipeAllDataDialog = false }) {
+                    Text("Cancel")
                 }
             }
         )

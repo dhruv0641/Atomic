@@ -35,6 +35,7 @@ object FastPathRouter {
         matchTimer(cleaned, lower)?.let { return it }
         matchAlarm(cleaned, lower)?.let { return it }
         matchReminder(cleaned, lower)?.let { return it }
+        matchMemory(cleaned, lower)?.let { return it }
         matchCalendar(cleaned, lower)?.let { return it }
         matchCall(cleaned, lower)?.let { return it }
         matchSms(cleaned)?.let { return it }
@@ -335,5 +336,73 @@ object FastPathRouter {
             riskLevel = RiskLevel.LOW,
             displaySummary = "Open $appName"
         )
+    }
+
+    private fun matchMemory(cleaned: String, lower: String): FastPathMatch? {
+        val rememberMatch = Regex(
+            "^(?:please\\s+)?remember\\s+(?:that\\s+)?(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (rememberMatch != null) {
+            val fact = rememberMatch.groupValues[1].trim()
+            if (fact.isNotBlank()) {
+                val category = when {
+                    lower.contains("prefer") || lower.contains("favorite") || lower.contains("favourite") ||
+                        lower.contains("like") -> "preference"
+                    lower.contains("nickname") || lower.contains("alias") || lower.contains("call ") -> "contact_alias"
+                    lower.contains("routine") || lower.contains("every morning") || lower.contains("every night") -> "routine"
+                    else -> "fact"
+                }
+                return FastPathMatch(
+                    toolName = "remember_fact",
+                    args = buildJsonObject {
+                        put("content", fact)
+                        put("category", category)
+                        put("source", "voice")
+                    },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Remember: ${fact.take(40)}"
+                )
+            }
+        }
+
+        val recallMatch = Regex(
+            "^(?:what\\s+do\\s+you\\s+remember(?:\\s+about)?\\s*(.*)|recall\\s+(.+)|show\\s+(?:my\\s+)?memories)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (recallMatch != null) {
+            val query = recallMatch.groupValues[1].ifBlank { recallMatch.groupValues[2] }.trim()
+            return FastPathMatch(
+                toolName = "recall_memory",
+                args = buildJsonObject {
+                    if (query.isNotBlank()) put("query", query)
+                },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = if (query.isBlank()) "Recall saved memories" else "Recall: $query"
+            )
+        }
+
+        val forgetMatch = Regex(
+            "^(?:please\\s+)?forget\\s+(?:everything\\s+about\\s+|about\\s+|my\\s+)?(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (forgetMatch != null) {
+            val target = forgetMatch.groupValues[1].trim()
+            if (target.isNotBlank()) {
+                val query = if (target.equals("all memories", ignoreCase = true) ||
+                    target.equals("everything", ignoreCase = true)
+                ) "all" else target
+                return FastPathMatch(
+                    toolName = "forget_memory",
+                    args = buildJsonObject { put("query", query) },
+                    actionCategory = ActionCategory.DELETE,
+                    riskLevel = RiskLevel.HIGH,
+                    displaySummary = "Forget memory: $query"
+                )
+            }
+        }
+        return null
     }
 }

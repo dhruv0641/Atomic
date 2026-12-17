@@ -4,16 +4,22 @@ import android.content.Context
 import androidx.room.Room
 import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.crypto.SecretCipher
+import com.friday.assistant.core.memory.MemoryStore
 import com.friday.assistant.memory.AuditLogDao
 import com.friday.assistant.memory.AuditLoggerImpl
+import com.friday.assistant.memory.ConversationHistoryDao
 import com.friday.assistant.memory.FridayDatabase
+import com.friday.assistant.memory.MemoryItemDao
+import com.friday.assistant.memory.MemoryRepositoryImpl
 import com.friday.assistant.memory.SqlCipherPassphraseProvider
+import com.friday.assistant.settings.SettingsRepository
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.flow.first
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import javax.inject.Singleton
 
@@ -23,7 +29,7 @@ abstract class MemoryModule {
 
     @Binds
     @Singleton
-    abstract fun bindAuditLogger(impl: AuditLoggerImpl): AuditLogger
+    abstract fun bindMemoryStore(impl: MemoryRepositoryImpl): MemoryStore
 
     companion object {
         private const val DB_NAME = "friday_encrypted.db"
@@ -45,6 +51,7 @@ abstract class MemoryModule {
                 FridayDatabase::class.java,
                 DB_NAME
             )
+                .addMigrations(FridayDatabase.MIGRATION_1_2)
                 .openHelperFactory(factory)
                 .build()
         }
@@ -52,5 +59,23 @@ abstract class MemoryModule {
         @Provides
         fun provideAuditLogDao(database: FridayDatabase): AuditLogDao =
             database.auditLogDao()
+
+        @Provides
+        fun provideMemoryItemDao(database: FridayDatabase): MemoryItemDao =
+            database.memoryItemDao()
+
+        @Provides
+        fun provideConversationHistoryDao(database: FridayDatabase): ConversationHistoryDao =
+            database.conversationHistoryDao()
+
+        @Provides
+        @Singleton
+        fun provideAuditLogger(
+            auditLogDao: AuditLogDao,
+            settingsRepository: dagger.Lazy<SettingsRepository>
+        ): AuditLogger = AuditLoggerImpl(
+            auditLogDao = auditLogDao,
+            isPrivateMode = { settingsRepository.get().settings.first().privateMode }
+        )
     }
 }

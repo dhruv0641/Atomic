@@ -5,12 +5,10 @@ import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.logging.SecretRedactor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import javax.inject.Inject
-import javax.inject.Singleton
 
-@Singleton
-class AuditLoggerImpl @Inject constructor(
-    private val auditLogDao: AuditLogDao
+class AuditLoggerImpl(
+    private val auditLogDao: AuditLogDao,
+    private val isPrivateMode: suspend () -> Boolean = { false }
 ) : AuditLogger {
 
     override fun observeRecent(limit: Int): Flow<List<AuditEvent>> =
@@ -19,6 +17,9 @@ class AuditLoggerImpl @Inject constructor(
         }
 
     override suspend fun log(event: AuditEvent) {
+        if (isPrivateMode() && event.category.uppercase() in PRIVATE_SUPPRESSED_CATEGORIES) {
+            return
+        }
         auditLogDao.insert(
             AuditLogEntity(
                 timestampMs = event.timestampMs,
@@ -33,5 +34,9 @@ class AuditLoggerImpl @Inject constructor(
 
     override suspend fun clearAll() {
         auditLogDao.deleteAll()
+    }
+
+    companion object {
+        private val PRIVATE_SUPPRESSED_CATEGORIES = setOf("MEMORY", "VOICE", "CONVERSATION")
     }
 }

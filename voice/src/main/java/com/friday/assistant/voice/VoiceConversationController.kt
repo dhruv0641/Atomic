@@ -19,6 +19,8 @@ import androidx.core.content.ContextCompat
 import com.friday.assistant.core.audit.AuditEvent
 import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.logging.SafeLog
+import com.friday.assistant.core.memory.MemoryStore
+import com.friday.assistant.core.memory.NoOpMemoryStore
 import com.friday.assistant.core.metrics.LatencyStage
 import com.friday.assistant.core.metrics.LatencyTracker
 import com.friday.assistant.core.safety.ActionCategory
@@ -141,8 +143,36 @@ class VoiceConversationController @Inject constructor(
     private val toolRegistry: ToolRegistry,
     private val latencyTracker: LatencyTracker,
     private val auditLogger: AuditLogger,
-    private val wakeWordEngine: WakeWordEngine
+    private val wakeWordEngine: WakeWordEngine,
+    private val memoryStore: MemoryStore
 ) {
+    constructor(
+        context: Context,
+        coordinator: FailoverProviderCoordinator,
+        settingsRepository: SettingsRepository,
+        providerRepository: ProviderRepository,
+        sileroVad: SherpaSileroVad,
+        liveAsrSession: LiveAsrSession,
+        ttsSpeechEngine: TtsSpeechEngine,
+        toolRegistry: ToolRegistry,
+        latencyTracker: LatencyTracker,
+        auditLogger: AuditLogger,
+        wakeWordEngine: WakeWordEngine
+    ) : this(
+        context = context,
+        coordinator = coordinator,
+        settingsRepository = settingsRepository,
+        providerRepository = providerRepository,
+        sileroVad = sileroVad,
+        liveAsrSession = liveAsrSession,
+        ttsSpeechEngine = ttsSpeechEngine,
+        toolRegistry = toolRegistry,
+        latencyTracker = latencyTracker,
+        auditLogger = auditLogger,
+        wakeWordEngine = wakeWordEngine,
+        memoryStore = NoOpMemoryStore
+    )
+
     private sealed interface GateDecision {
         data class CandidateSelected(val candidate: PendingCandidateUi) : GateDecision
         data class Confirmed(val source: ConfirmationSource, val spokenPhrase: String? = null) : GateDecision
@@ -152,6 +182,7 @@ class VoiceConversationController @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessionMutex = Mutex()
     private val toolGateMutex = Mutex()
+    private val historySessionId = UUID.randomUUID().toString()
 
     private val _uiState = MutableStateFlow(ConversationUiState())
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
@@ -1628,17 +1659,32 @@ class VoiceConversationController @Inject constructor(
     }
 
     private fun finalizeStreamingAssistantMessage() {
+        var finalizedText: String? = null
+        var pathLabel = ""
         _uiState.update { state ->
             val current = state.messages.toMutableList()
             val lastIdx = current.indexOfLast { !it.isUser && it.isStreaming }
             if (lastIdx >= 0) {
+                val cleaned = current[lastIdx].text.trim()
                 current[lastIdx] = current[lastIdx].copy(
-                    text = current[lastIdx].text.trim(),
+                    text = cleaned,
                     isStreaming = false
                 )
+                finalizedText = cleaned
+                pathLabel = state.lastPathLabel.orEmpty()
                 state.copy(messages = current)
             } else {
                 state
+            }
+        }
+        finalizedText?.takeIf { it.isNotBlank() }?.let { text ->
+            scope.launch {
+                memoryStore.saveHistoryTurn(
+                    sessionId = historySessionId,
+                    isUser = false,
+                    text = text,
+                    pathLabel = pathLabel
+                )
             }
         }
     }
@@ -1651,6 +1697,8 @@ class VoiceConversationController @Inject constructor(
     ) {
         val cleanDelta = delta
         if (cleanDelta.isEmpty() && !isFinal) return
+        var finalizedToPersist: String? = null
+        var pathLabel = ""
         _uiState.update { state ->
             val current = state.messages.toMutableList()
             val last = current.lastOrNull()
@@ -1660,21 +1708,41 @@ class VoiceConversationController @Inject constructor(
                     cleanDelta.isNotEmpty() -> (last.text + cleanDelta)
                     else -> last.text
                 }
+                val finalText = if (isFinal) nextText.trim() else nextText
                 current[current.lastIndex] = last.copy(
-                    text = nextText,
+                    text = finalText,
                     isStreaming = !isFinal
                 )
+                if (isFinal && finalText.isNotBlank()) {
+                    finalizedToPersist = finalText
+                    pathLabel = state.lastPathLabel.orEmpty()
+                }
             } else if (cleanDelta.isNotBlank()) {
+                val finalText = if (isFinal) cleanDelta.trim() else cleanDelta
                 current += ConversationMessage(
                     isUser = isUser,
-                    text = if (isFinal) cleanDelta.trim() else cleanDelta,
+                    text = finalText,
                     isStreaming = !isFinal
                 )
+                if (isFinal) {
+                    finalizedToPersist = finalText
+                    pathLabel = state.lastPathLabel.orEmpty()
+                }
             }
             if (current.size > 60) {
                 current.subList(0, current.size - 60).clear()
             }
             state.copy(messages = current)
+        }
+        finalizedToPersist?.let { text ->
+            scope.launch {
+                memoryStore.saveHistoryTurn(
+                    sessionId = historySessionId,
+                    isUser = isUser,
+                    text = text,
+                    pathLabel = pathLabel
+                )
+            }
         }
     }
 
@@ -1710,12 +1778,25 @@ class VoiceConversationController @Inject constructor(
         preferred?.let { audioManager.setCommunicationDevice(it) }
     }
 
-    private fun buildSystemPrompt(settings: FridaySettings): String = buildString {
+    private suspend fun buildSystemPrompt(settings: FridaySettings): String = buildString {
         append("You are ${settings.assistantName}, a private personal voice assistant on Android. ")
         if (settings.personalityPrompt.isNotBlank()) {
             append(settings.personalityPrompt.trim())
         }
         append(" Keep spoken answers concise and natural.")
+        if (settings.privateMode) {
+            append(" Private Mode is active: do not store or rely on long-term memories for this session.")
+        } else if (settings.memoryEnabled) {
+            val memories = runCatching {
+                memoryStore.getRelevantMemories(query = "", limit = 12)
+            }.getOrDefault(emptyList())
+            if (memories.isNotEmpty()) {
+                append("\n\nUser-saved long-term memory (facts, preferences, routines):")
+                memories.forEach { item ->
+                    append("\n- [${item.category.label}] ${item.key}: ${item.content}")
+                }
+            }
+        }
     }
 
     private fun scheduleIdleDisconnect() {

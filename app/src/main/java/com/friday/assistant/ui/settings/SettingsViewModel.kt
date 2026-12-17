@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.friday.assistant.core.memory.MemoryStore
 import com.friday.assistant.core.safety.ScreenControlPolicy
 import com.friday.assistant.providers.ProviderConnectionTester
 import com.friday.assistant.providers.ProviderTestResult
@@ -78,7 +79,8 @@ class SettingsViewModel @Inject constructor(
     private val providerConnectionTester: ProviderConnectionTester,
     private val backupExporter: BackupExporter,
     private val wakeRuntimeRegistry: WakeRuntimeRegistry,
-    private val wakeWordEngine: SherpaWakeWordEngine
+    private val wakeWordEngine: SherpaWakeWordEngine,
+    private val memoryStore: MemoryStore
 ) : ViewModel() {
 
     private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
@@ -338,6 +340,30 @@ class SettingsViewModel @Inject constructor(
                     "Quick Settings tile request dismissed."
                 else -> "You can add the Friday tile from Quick Settings edit mode."
             }
+        }
+    }
+
+    fun setMemoryEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(memoryEnabled = enabled) }
+        }
+    }
+
+    fun setPrivateMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(privateMode = enabled) }
+            statusBannerFlow.value = if (enabled) {
+                "Private Mode ON — zero writes to memory or history."
+            } else {
+                "Private Mode OFF — encrypted memory active."
+            }
+        }
+    }
+
+    fun wipeAllStoredData() {
+        viewModelScope.launch {
+            memoryStore.wipeAllData()
+            statusBannerFlow.value = "All encrypted memories, conversation history, and audit logs wiped."
         }
     }
 

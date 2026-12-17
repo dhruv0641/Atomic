@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase 4 Complete — Proceeding to Phase 5 (Encrypted Long-Term Memory & Private Mode).
+**Current Milestone:** Phase 5 Complete — Proceeding to Phase 6 (Notifications, Screen Control Allowlist & Messaging Drafts).
 
 ---
 
@@ -15,8 +15,8 @@
 | **S** | Throwaway spikes: screen-off wake word + battery, mic handover & `en-IN`/`hi-IN`/`gu-IN` on-device ASR, AEC + barge-in | Passed | `28c052f` |
 | **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | Passed | `b6913ff` |
 | **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Passed | `b4028ea` |
-| **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Passed | Pending commit |
-| **P5** | Encrypted memory + Private Mode | Pending | — |
+| **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Passed | `aaf1b31` |
+| **P5** | Encrypted SQLCipher memory & conversation history, PII/credential sanitizer, Private Mode, Memory/History UI | Passed | Pending commit |
 | **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Pending | — |
 | **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Pending | — |
 | **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery test, signed release APK, README | Pending | — |
@@ -103,6 +103,12 @@
   3. `wakeFgsStartsCapturesBenchmarkHandoverAndRespectsBatteryModesAndStop`: Verified live `FridayAssistantService` (`microphone` FGS) startup, wake-to-listening handover benchmark (`WAKE_TO_LISTENING` `p50 = 411 ms`, `p95 = 411 ms`), battery policy enforcement, and clean stop.
 - **Secret scan:** `0` leaked API keys, `Authorization: Bearer` headers, or `?key=` WebSocket URLs in `logcat`.
 
+### Phase 5 (Encrypted Long-Term Memory, PII Redaction & Private Mode)
+- **Unit tests (`52 passed, 0 failed`):** Added 5 tests across `:core` (`MemorySanitizerTest`, 3 tests), `:memory` (`MemoryRepositoryTest`, 1 test), and `:tools` (`FastPathMemoryTest`, 1 test) covering API key / Bearer / OTP / PIN / CVV / Luhn card / Aadhaar / PAN redaction & credential-only write blocking, Private Mode zero-write isolation, memory CRUD/export, and offline fast-path routing (`remember ...`, `what do you remember ...`, `forget ...`) without colliding with `remind me ...`.
+- **Instrumented suite on OnePlus 12 (`12 passed, 0 failed, 0 skipped` across Phases 1–5 non-spike tests in `35.249 s`):**
+  1. `Phase5MemoryPrivateModeInstrumentedTest#sqlCipherMigratesV1ToV2AndEncryptsMemoryAndHistory`: Verified non-destructive SQLCipher v1→v2 `MIGRATION_1_2` preserves v1 `audit_logs`, encrypts `memory_items` and `conversation_history` (verified non-plaintext SQLite file header), enforces PII redaction in `RememberFactTool` / `RecallMemoryTool` / JSON export, blocks all memory & conversation writes and pauses recall in **Private Mode**, and enforces HIGH-risk confirmation + deletion in `ForgetMemoryTool`.
+- **Secret scan:** `0` leaked `sk-`, `AIza`, or `Authorization: Bearer` tokens in `logcat`.
+
 ---
 
 ## Failed Tests
@@ -111,5 +117,5 @@
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, and Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks.
-- **Phases P5–P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, and Phase 5 Memory / Private Mode UI & voice checks.
+- **Phases P6–P8:** Not yet implemented or tested.

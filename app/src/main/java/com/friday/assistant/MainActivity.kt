@@ -36,6 +36,7 @@ import com.friday.assistant.ui.history.HistoryViewModel
 import com.friday.assistant.ui.home.HomeScreen
 import com.friday.assistant.ui.home.HomeViewModel
 import com.friday.assistant.ui.memory.MemoryScreen
+import com.friday.assistant.ui.memory.MemoryViewModel
 import com.friday.assistant.ui.onboarding.PermissionsOnboardingScreen
 import com.friday.assistant.ui.plugins.PluginsScreen
 import com.friday.assistant.ui.settings.SettingsScreen
@@ -96,7 +97,8 @@ class MainActivity : ComponentActivity() {
 private fun FridayRoot(
     homeViewModel: HomeViewModel,
     settingsViewModel: SettingsViewModel = hiltViewModel(),
-    historyViewModel: HistoryViewModel = hiltViewModel()
+    historyViewModel: HistoryViewModel = hiltViewModel(),
+    memoryViewModel: MemoryViewModel = hiltViewModel()
 ) {
     val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val conversationState by homeViewModel.conversationState.collectAsStateWithLifecycle()
@@ -154,6 +156,7 @@ private fun FridayRoot(
                         wakeState = wakeState,
                         wakeDiagnostics = wakeDiagnostics,
                         onToggleWakeWord = homeViewModel::onToggleWakeWord,
+                        onTogglePrivateMode = homeViewModel::onTogglePrivateMode,
                         onPushToTalkStart = homeViewModel::onPushToTalkStart,
                         onPushToTalkStop = homeViewModel::onPushToTalkStop,
                         onToggleTapToTalk = homeViewModel::onToggleTapToTalk,
@@ -174,7 +177,10 @@ private fun FridayRoot(
                         viewModel = historyViewModel,
                         modifier = contentModifier
                     )
-                    FridayTab.MEMORY -> MemoryScreen(modifier = contentModifier)
+                    FridayTab.MEMORY -> MemoryScreen(
+                        viewModel = memoryViewModel,
+                        modifier = contentModifier
+                    )
                     FridayTab.PLUGINS -> PluginsScreen(modifier = contentModifier)
                     FridayTab.SETTINGS -> SettingsScreen(
                         uiState = uiState,

@@ -54,6 +54,12 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun onTogglePrivateMode() {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(privateMode = !it.privateMode) }
+        }
+    }
+
     fun onWakeOrTriggerListen(source: String) {
         viewModelScope.launch {
             voiceController.startWakeTriggeredTurn(triggerSource = source)
