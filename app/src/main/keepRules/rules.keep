@@ -1,12 +1,17 @@
-# Add project specific R8 rules here.
-# AGP will combine all keep rule files in src/main/keepRules to pass to R8
-#
-# For more details, see
-#   https://d.android.com/r/tools/r8/keep-rules
+# Friday Assistant R8 keep rules
+# AGP merges all keep rule files in src/main/keepRules when running R8.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep JNI native methods and callbacks for sherpa-onnx & SQLCipher
+-keepclasseswithmembernames class com.k2fsa.sherpa.onnx.** {
+    native <methods>;
+}
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+
+-keepclasseswithmembernames class net.zetetic.** {
+    native <methods>;
+}
+-keep class net.zetetic.database.** { *; }
+
+# Keep kotlinx.serialization runtime & generated serializers
+-keepattributes *Annotation*,InnerClasses
+-keepclassmembers class kotlinx.serialization.json.** { *; }

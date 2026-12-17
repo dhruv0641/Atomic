@@ -39,4 +39,9 @@ Tests below require physical human interaction (your voice, an incoming/outgoing
 - [ ] **P7-M1 (Built-in Plugins Tab & Fast Path):** Open the **Plugins** tab, verify `Calculator & Unit Converter` and `Device & Battery Diagnostics` are active, ask `"calculate 15 * 24"` and `"check battery status"` offline, toggle `Clipboard Utility` ON, and test `"read clipboard"`.
 - [ ] **P7-M2 (Live Remote MCP Server):** In **Plugins -> Add MCP**, add a live Streamable HTTP (`2026-07-28`) or Legacy HTTP+SSE server with a bearer token, tap **Sync / Test**, verify `CONNECTED` status and `HIGH` risk badges on discovered tools, and invoke a discovered tool via Friday voice/text to verify the confirmation gate triggers before execution.
 
+## Phase 8 — Diagnostics, Release Build & 8h Soak (Physical Checks)
+- [ ] **P8-M1 (Diagnostics & Crash Recovery UI):** Open **Settings -> Diagnostics & Crash Recovery** after running a voice turn and confirm `p50`/`p95` session latency rows update cleanly; verify `"No uncaught crashes recorded."` (and if testing a crash, confirm the report is redacted and **Clear Crash Report** works).
+- [ ] **P8-M2 (Signed Release APK Sideload Smoke Check):** Sideload `app/build/outputs/apk/release/app-release.apk` (uninstall debug build first if switching signatures), verify app startup, Keystore provider save/test, `"Hey Friday"` wake word (`sherpa-onnx` JNI), and encrypted SQLCipher memory under R8 optimization.
+- [ ] **P8-M3 (8h Overnight Screen-Off Wake Battery Soak):** With **Allow Unrestricted Battery** enabled and **Balanced** (`numThreads = 1`) wake mode active, leave OnePlus 12 screen-off on battery for ~8 hours and verify actual overnight `batterystats` drain and wake responsiveness in the morning.
+
 

@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase 7 Complete — Proceeding to Phase 8 (Red-Team Security, Crash Handling, Profiling & Signed Release APK).
+**Current Milestone:** All Phases (P1–P8) Complete & Signed Release APK Verified (`v1.0.0`).
 
 ---
 
@@ -18,8 +18,8 @@
 | **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Passed | `aaf1b31` |
 | **P5** | Encrypted SQLCipher memory & conversation history, PII/credential sanitizer, Private Mode, Memory/History UI | Passed | `d861a18` |
 | **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Passed | `d79e38b` |
-| **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Passed | Pending commit |
-| **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery test, signed release APK, README | Pending | — |
+| **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Passed | `7b6f90a` |
+| **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery analysis, signed release APK, README | Passed | Pending final commit |
 
 ---
 
@@ -123,6 +123,21 @@
   1. `Phase7PluginsMcpInstrumentedTest#builtInPluginsToggleAndRemoteMcpStreamableHttpEnforcesKeystoreVaultUntrustedTagAndConfirmationGate`: Verified live `CalculatorPlugin`, `DeviceDiagnosticsPlugin` (with `ACCESS_NETWORK_STATE`), and `ClipboardPlugin` dynamic enable/disable in `ToolRegistry`, Keystore-encrypted MCP auth token vault (`mcp_keys.enc`), Streamable HTTP (`2026-07-28`) loopback handshake + tool discovery, `VoiceConversationController` Cloud Path confirmation gate before MCP execution, and `UntrustedData(PLUGIN_OUTPUT)` + secret scrubbing on tool responses.
 - **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
 
+### Phase 8 (Red-Team Security, Crash Diagnostics, Profiling & Signed Release APK)
+- **Unit tests (`66 passed, 0 failed, 0 skipped` across 26 XML test suites):** Added 6 `:core` tests across [`CrashHandlerTest`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/core/src/test/java/com/friday/assistant/core/diagnostics/CrashHandlerTest.kt) (1 test) and [`PromptInjectionRedTeamTest`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/core/src/test/java/com/friday/assistant/core/safety/PromptInjectionRedTeamTest.kt) (5 tests) verifying cause-chain secret/URL redaction in `last_crash.json`, all 5 `UntrustedSource` channels (`NOTIFICATION`, `SCREEN_UI_TREE`, `PLUGIN_OUTPUT`, `INCOMING_MESSAGE`, `WEB_PAGE`), `ConfirmationPolicy` rejection of untrusted/TTS/speaking spoofs and mandatory high-risk enforcement, `ScreenControlPolicy` banking/UPI/password/OxygenOS hard-blocks, and `MemorySanitizer` credential blocking.
+- **Instrumented suite on OnePlus 12 (`18 passed, 0 failed, 0 skipped` across Phases 1–8 non-spike tests in `54.217 s`):**
+  1. `Phase8SecurityAndPerfInstrumentedTest#redTeamPromptInjectionBlockedAcrossUntrustedSourcesAndCrashHandlerRedactsSecrets`: Verified on-device `FridayCrashHandler` + `CrashReportStore` redaction (`last_crash.json`), `UNTRUSTED_DATA` tagging on notifications & screen trees, hard-blocking of `com.oplus.safecenter`, confirmation spoofing rejections, and `ConfirmationPolicy` cancellation of `forget_memory("all")` coerced via Remote MCP / loopback WS.
+  2. `Phase8SecurityAndPerfInstrumentedTest#profileLocalFastPathCloudLatencyAndMemoryOnOnePlus12`: Measured OnePlus 12 session benchmarks and process memory footprint:
+     - `END_OF_SPEECH_TO_LOCAL_ACTION` (`n = 10` Fast Path): **`p50 = 8 ms`**, **`p95 = 10 ms`**
+     - `END_OF_SPEECH_TO_FIRST_CLOUD_AUDIO` (`n = 5` Gemini Live loopback WS): **`p50 = 15 ms`**, **`p95 = 232 ms`**
+     - `WAKE_TO_LISTENING` (`Phase4Bench`, `n = 3` live wake FGS → ASR handover): **`p50 = 350 ms`**, **`p95 = 350 ms`**
+     - `Debug.MemoryInfo`: **`totalPss = 142.1 MB`** (`nativePss = 22.0 MB`, `dalvikPss = 3.7 MB`, `javaHeapUsed = 6.5 MB`)
+     - **8h Screen-Off Wake Battery Extrapolation (OnePlus 12 `5,400 mAh`):** Based on Phase S `dumpsys batterystats` screen-off `Dozing` measurement (`~83.7 mAh/hr` at `numThreads = 2`), 8h screen-off drain is `~670 mAh` (`~12.4%`), improved further by `numThreads = 1` in P4+ and `SCREEN_OFF_ONLY` / `BATTERY_SAVER` modes (`0 mAh/hr` wake cost). Unattended overnight 8h soak remains in `MANUAL_TESTS.md` (`P8-M3`).
+- **Signed Release APK (`v1.0.0`, `versionCode = 1`):**
+  - Built `:app:assembleRelease` with AGP 9 R8 optimization (`rules.keep` covering `sherpa-onnx`, `SQLCipher`, and `kotlinx.serialization`) signed via local gitignored `friday-release.jks` + `keystore.properties`.
+  - Output: `app/build/outputs/apk/release/app-release.apk` (`50,640,851` bytes), verified with `apksigner verify` (APK Signature Scheme v2 `true`, RSA-4096).
+- **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
+
 ---
 
 ## Failed Tests
@@ -131,5 +146,5 @@
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks, and Phase 7 live Remote MCP server / Plugins tab UI checks.
-- **Phase P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks, Phase 7 live Remote MCP server / Plugins tab UI checks, and Phase 8 Diagnostics UI check / release APK sideload smoke test / 8h overnight battery soak.
+

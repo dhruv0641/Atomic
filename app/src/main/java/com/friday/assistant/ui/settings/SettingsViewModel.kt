@@ -8,7 +8,11 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.friday.assistant.core.diagnostics.CrashReport
+import com.friday.assistant.core.diagnostics.CrashReportStore
 import com.friday.assistant.core.memory.MemoryStore
+import com.friday.assistant.core.metrics.LatencySummary
+import com.friday.assistant.core.metrics.LatencyTracker
 import com.friday.assistant.core.safety.ScreenControlPolicy
 import com.friday.assistant.providers.ProviderConnectionTester
 import com.friday.assistant.providers.ProviderTestResult
@@ -59,7 +63,9 @@ data class SettingsUiState(
     val providerTestResults: Map<String, ProviderTestResult> = emptyMap(),
     val statusBanner: String? = null,
     val exportedBackupJson: String? = null,
-    val systemIntegration: SystemIntegrationSnapshot = SystemIntegrationSnapshot()
+    val systemIntegration: SystemIntegrationSnapshot = SystemIntegrationSnapshot(),
+    val latencySummaries: List<LatencySummary> = emptyList(),
+    val lastCrashReport: CrashReport? = null
 )
 
 private data class SettingsAuxState(
@@ -80,7 +86,9 @@ class SettingsViewModel @Inject constructor(
     private val backupExporter: BackupExporter,
     private val wakeRuntimeRegistry: WakeRuntimeRegistry,
     private val wakeWordEngine: SherpaWakeWordEngine,
-    private val memoryStore: MemoryStore
+    private val memoryStore: MemoryStore,
+    private val latencyTracker: LatencyTracker,
+    private val crashReportStore: CrashReportStore
 ) : ViewModel() {
 
     private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
@@ -89,6 +97,7 @@ class SettingsViewModel @Inject constructor(
     private val statusBannerFlow = MutableStateFlow<String?>(null)
     private val exportedBackupJsonFlow = MutableStateFlow<String?>(null)
     private val systemIntegrationFlow = MutableStateFlow(OxygenOsGuideHelper.inspect(context))
+    private val latencySummariesFlow = MutableStateFlow(latencyTracker.allSummaries())
 
     val wakeRuntimeState: StateFlow<WakeRuntimeSnapshot> = wakeRuntimeRegistry.state
     val wakeDiagnostics: StateFlow<WakeCaptureDiagnostics> = wakeWordEngine.diagnostics
@@ -112,11 +121,17 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
+    private val diagnosticsFlow = combine(
+        latencySummariesFlow,
+        crashReportStore.lastCrash
+    ) { summaries, crash -> summaries to crash }
+
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settings,
         providerRepository.providers,
-        auxStateFlow
-    ) { settings, providers, aux ->
+        auxStateFlow,
+        diagnosticsFlow
+    ) { settings, providers, aux, diagnostics ->
         SettingsUiState(
             settings = settings,
             providers = providers,
@@ -125,7 +140,9 @@ class SettingsViewModel @Inject constructor(
             providerTestResults = aux.testResults,
             statusBanner = aux.banner,
             exportedBackupJson = aux.backupJson,
-            systemIntegration = aux.systemIntegration
+            systemIntegration = aux.systemIntegration,
+            latencySummaries = diagnostics.first,
+            lastCrashReport = diagnostics.second
         )
     }.stateIn(
         scope = viewModelScope,
@@ -136,10 +153,22 @@ class SettingsViewModel @Inject constructor(
     init {
         loadInstalledApps()
         refreshSystemIntegration()
+        refreshDiagnostics()
     }
 
     fun refreshSystemIntegration() {
         systemIntegrationFlow.value = OxygenOsGuideHelper.inspect(context)
+        latencySummariesFlow.value = latencyTracker.allSummaries()
+    }
+
+    fun refreshDiagnostics() {
+        latencySummariesFlow.value = latencyTracker.allSummaries()
+        crashReportStore.load()
+    }
+
+    fun clearCrashReport() {
+        crashReportStore.clear()
+        statusBannerFlow.value = "Redacted crash report cleared."
     }
 
     private fun loadInstalledApps() {

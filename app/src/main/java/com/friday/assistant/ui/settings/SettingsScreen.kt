@@ -67,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.friday.assistant.core.metrics.LatencyStage
 import com.friday.assistant.core.safety.ScreenControlPolicy
 import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BatteryMode
@@ -78,6 +79,8 @@ import com.friday.assistant.system.OxygenOsGuideHelper
 import com.friday.assistant.ui.theme.FridayAmber
 import com.friday.assistant.ui.theme.FridayGreen
 import com.friday.assistant.ui.theme.FridayRed
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -669,6 +672,135 @@ fun SettingsScreen(
                     }
                     OutlinedButton(onClick = onOpenPermissions) {
                         Text("Permissions")
+                    }
+                }
+            }
+        }
+
+        // 7. Diagnostics & Crash Recovery
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Diagnostics & Crash Recovery",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(onClick = viewModel::refreshDiagnostics) {
+                        Text("Refresh")
+                    }
+                }
+
+                Text(
+                    text = "Session Latency Benchmarks",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (uiState.latencySummaries.isEmpty()) {
+                    Text(
+                        text = "No voice/tool latency samples recorded in this session yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    uiState.latencySummaries.forEach { summary ->
+                        val stageLabel = when (summary.stage) {
+                            LatencyStage.WAKE_TO_LISTENING -> "Wake → Mic Ready"
+                            LatencyStage.END_OF_SPEECH_TO_LOCAL_ACTION -> "Local Fast Path"
+                            LatencyStage.END_OF_SPEECH_TO_FIRST_CLOUD_AUDIO -> "Cloud First Audio"
+                            LatencyStage.SCREEN_AUTOMATION_ACK -> "Screen Control Ack"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "$stageLabel (n=${summary.count})",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = "p50 ${summary.p50Ms}ms • p95 ${summary.p95Ms}ms",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "Last Uncaught Crash (Redacted)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val crash = uiState.lastCrashReport
+                if (crash == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = FridayGreen,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "No uncaught crashes recorded.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    val formattedTime = remember(crash.timestampMs) {
+                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
+                            .format(Date(crash.timestampMs))
+                    }
+                    Text(
+                        text = "${crash.exceptionType} on thread '${crash.threadName}' ($formattedTime • v${crash.appVersion})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FridayRed,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = crash.message,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Text(
+                            text = crash.stackTracePreview.take(900),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val payload = "${crash.exceptionType}: ${crash.message}\n\n${crash.stackTracePreview}"
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Friday Crash Report", payload))
+                            }
+                        ) {
+                            Text("Copy Report")
+                        }
+                        TextButton(onClick = viewModel::clearCrashReport) {
+                            Text("Clear Crash Report", color = FridayRed)
+                        }
                     }
                 }
             }
