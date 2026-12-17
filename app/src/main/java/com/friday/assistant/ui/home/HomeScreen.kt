@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.friday.assistant.system.FridayAssistantService
 import com.friday.assistant.ui.settings.SettingsUiState
 import com.friday.assistant.ui.theme.FridayAmber
 import com.friday.assistant.ui.theme.FridayCyan
@@ -79,11 +82,17 @@ import com.friday.assistant.ui.theme.FridayTeal
 import com.friday.assistant.voice.ConversationMessage
 import com.friday.assistant.voice.ConversationUiState
 import com.friday.assistant.voice.VoiceState
+import com.friday.assistant.wake.WakeCaptureDiagnostics
+import com.friday.assistant.wake.WakeRuntimeSnapshot
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     uiState: SettingsUiState,
     conversationState: ConversationUiState,
+    wakeState: WakeRuntimeSnapshot,
+    wakeDiagnostics: WakeCaptureDiagnostics,
+    onToggleWakeWord: () -> Unit,
     onPushToTalkStart: () -> Unit,
     onPushToTalkStop: () -> Unit,
     onToggleTapToTalk: () -> Unit,
@@ -114,6 +123,9 @@ fun HomeScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         micGranted = granted
+        if (granted && uiState.settings.wakeWordEnabled) {
+            FridayAssistantService.startOrSync(context)
+        }
     }
 
     val listState = rememberLazyListState()
@@ -228,9 +240,9 @@ fun HomeScreen(
             modifier = Modifier.size(132.dp)
         )
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -253,6 +265,45 @@ fun HomeScreen(
                     )
                 }
             }
+
+            val wakeChipColor = when {
+                wakeState.isWakeListening -> FridayGreen
+                uiState.settings.wakeWordEnabled -> FridayAmber
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val wakeChipLabel = when {
+                wakeState.isWakeListening -> "Wake: Active"
+                uiState.settings.wakeWordEnabled && wakeState.isServiceRunning -> "Wake: Paused"
+                uiState.settings.wakeWordEnabled -> "Wake: Starting"
+                else -> "Wake: Off"
+            }
+            Surface(
+                onClick = onToggleWakeWord,
+                color = wakeChipColor.copy(alpha = 0.14f),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Text(
+                    text = wakeChipLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = wakeChipColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+
+            conversationState.lastWakeToListeningMs?.let { handoverMs ->
+                Surface(
+                    color = FridayCyan.copy(alpha = 0.15f),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(
+                        text = "Wake→Mic ${handoverMs} ms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FridayCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             conversationState.lastFirstAudioLatencyMs?.let { latencyMs ->
                 Surface(
                     color = FridayCyan.copy(alpha = 0.15f),
@@ -280,6 +331,17 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+
+        if (wakeDiagnostics.isCapturing) {
+            Text(
+                text = "KWS ${wakeDiagnostics.framesProcessed} frames • " +
+                    "p50 ${wakeDiagnostics.decodeP50Us} µs • " +
+                    "threads=${wakeDiagnostics.numThreads}" +
+                    if (wakeDiagnostics.isClientSilenced) " • SILENCED" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (wakeDiagnostics.isClientSilenced) FridayRed else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Code-enforced Confirmation & Contact Disambiguation Card

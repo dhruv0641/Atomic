@@ -3,6 +3,8 @@ package com.friday.assistant.ui.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -46,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +62,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.friday.assistant.core.safety.ScreenControlPolicy
 import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BatteryMode
@@ -66,6 +73,8 @@ import com.friday.assistant.settings.LanguageOption
 import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.ProviderView
 import com.friday.assistant.settings.ThemeMode
+import com.friday.assistant.system.OxygenOsGuideHelper
+import com.friday.assistant.ui.theme.FridayAmber
 import com.friday.assistant.ui.theme.FridayGreen
 import com.friday.assistant.ui.theme.FridayRed
 
@@ -78,6 +87,26 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val wakeRuntime by viewModel.wakeRuntimeState.collectAsStateWithLifecycle()
+    val wakeDiagnostics by viewModel.wakeDiagnostics.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshSystemIntegration()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val systemIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshSystemIntegration()
+    }
+
     var showAddProviderDialog by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<ProviderView?>(null) }
     var showAllowlistPicker by remember { mutableStateOf(false) }
@@ -239,12 +268,34 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2
                 )
+
+                HorizontalDivider()
+                RuleSwitchRow(
+                    label = "Enable 'Hey Friday' Wake Word",
+                    checked = uiState.settings.wakeWordEnabled,
+                    onCheckedChange = viewModel::setWakeWordEnabled
+                )
+                Text(
+                    text = "Status: ${wakeRuntime.statusMessage}" +
+                        if (wakeDiagnostics.isCapturing) {
+                            " • ${wakeDiagnostics.framesProcessed} frames • p50 ${wakeDiagnostics.decodeP50Us}µs / p95 ${wakeDiagnostics.decodeP95Us}µs • threads=${wakeDiagnostics.numThreads}" +
+                                if (wakeDiagnostics.isClientSilenced) " • SILENCED" else ""
+                        } else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (wakeDiagnostics.isClientSilenced) FridayRed else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 OutlinedTextField(
                     value = wakePhraseInput,
                     onValueChange = { wakePhraseInput = it },
-                    label = { Text("Wake Phrase") },
+                    label = { Text("Wake Label (offline model spots 'Hey Friday')") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "On-device sherpa-onnx KWS model detects 'Hey Friday' phonemes cleanly with 0 network calls.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = "Wake Sensitivity: ${(wakeSensitivityInput * 100).toInt()}%",
@@ -380,7 +431,112 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Battery, Theme & Backup (Keys Excluded)
+        // 5. System Integration & OxygenOS 17 Battery Guide
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "System Integration & OxygenOS 17 Battery Guide",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                val sys = uiState.systemIntegration
+                Text(
+                    text = "Default Assistant: ${if (sys.isDefaultAssistant) "Friday (Held)" else "Not set"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (sys.isDefaultAssistant) FridayGreen else FridayAmber
+                )
+                Text(
+                    text = "Floating Stop Overlay: ${if (sys.canDrawOverlays) "Granted" else "Refused (using in-app Stop & notification)"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (sys.canDrawOverlays) FridayGreen else FridayAmber
+                )
+                Text(
+                    text = "Unrestricted Battery: ${if (sys.isIgnoringBatteryOptimizations) "Granted" else "Not exempted"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (sys.isIgnoringBatteryOptimizations) FridayGreen else FridayAmber
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildAssistantRoleIntent(context)
+                                )
+                            }
+                        }
+                    ) {
+                        Text(if (sys.isDefaultAssistant) "Assistant Role (Set)" else "Set Default Assistant")
+                    }
+                    OutlinedButton(onClick = viewModel::requestAddQuickSettingsTile) {
+                        Text("Add Quick Settings Tile")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildOverlayPermissionIntent(context)
+                                )
+                            }
+                        }
+                    ) {
+                        Text(if (sys.canDrawOverlays) "Overlay Settings" else "Allow Floating Stop")
+                    }
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "OxygenOS 17 Background Checklist (OnePlus 12)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                OxygenOsGuideHelper.oxygenOsSteps.forEach { step ->
+                    Text(
+                        text = step,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildBatteryOptimizationIntent(context)
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Allow Unrestricted Battery")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildAppDetailsIntent(context)
+                                )
+                            }
+                        }
+                    ) {
+                        Text("App Battery Info")
+                    }
+                }
+            }
+        }
+
+        // 6. Battery, Theme & Backup (Keys Excluded)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -403,6 +559,11 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Text(
+                    text = uiState.settings.batteryMode.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThemeMode.entries.forEach { theme ->
                         FilterChip(

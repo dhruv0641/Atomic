@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Friday</string>
+    <string name="tile_label_friday">Friday</string>
+    <string name="widget_description">Quick voice talk, wake toggle, and emergency stop for Friday.</string>
 </resources>

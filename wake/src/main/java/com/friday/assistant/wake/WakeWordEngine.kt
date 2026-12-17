@@ -10,6 +10,6 @@ data class WakeDetectionEvent(
 
 interface WakeWordEngine {
     val detections: Flow<WakeDetectionEvent>
-    suspend fun start(keyword: String, sensitivity: Float)
+    suspend fun start(keyword: String, sensitivity: Float, numThreads: Int = 1)
     suspend fun stop()
 }

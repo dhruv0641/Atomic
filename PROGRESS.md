@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase 3 Complete — Proceeding to Phase 4 (Wake Word, Microphone FGS, Assistant Role, QS Tile, Widget, Stop Controls, OxygenOS Battery Guide).
+**Current Milestone:** Phase 4 Complete — Proceeding to Phase 5 (Encrypted Long-Term Memory & Private Mode).
 
 ---
 
@@ -14,8 +14,8 @@
 | **P1** | 10 modules, Hilt, Compose M3 UI, Keystore AES-256-GCM vault, SQLCipher DB, safety policies | Passed | `23f747e` |
 | **S** | Throwaway spikes: screen-off wake word + battery, mic handover & `en-IN`/`hi-IN`/`gu-IN` on-device ASR, AEC + barge-in | Passed | `28c052f` |
 | **P2** | Providers (`gemini-4-live`, `gpt-realtime-2.1`, OpenAI-compatible text), push-to-talk, failover, session resumption | Passed | `b6913ff` |
-| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Passed | Pending commit |
-| **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Pending | — |
+| **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Passed | `b4028ea` |
+| **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Passed | Pending commit |
 | **P5** | Encrypted memory + Private Mode | Pending | — |
 | **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Pending | — |
 | **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Pending | — |
@@ -95,11 +95,21 @@
 
 ---
 
+### Phase 4 (Wake Word, Microphone FGS, Default Assistant, QS Tile, Widget, Stop Controls & OxygenOS Battery Guide)
+- **Unit tests (`47 passed, 0 failed`):** Added 6 `:wake` tests ([`WakeBatteryPolicyTest`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/wake/src/test/java/com/friday/assistant/wake/WakeBatteryPolicyTest.kt)) and 2 `:voice` tests ([`VoiceStopPhraseTest`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/voice/src/test/java/com/friday/assistant/voice/VoiceStopPhraseTest.kt)).
+- **Instrumented suite on OnePlus 12 (`11 passed, 0 failed, 0 skipped` across Phases 1–4 non-spike tests in `31.17 s`):**
+  1. `manifestDeclaresTileWidgetVoiceInteractionAndRecognitionServices`: Verified `FridayTileService`, `FridayWidgetProvider`, `FridayVoiceInteractionService`, `FridayVoiceInteractionSessionService`, and `FridayRecognitionService` declarations.
+  2. `spokenStopPhraseCancelsPendingActionAndLogsAuditEvent`: Verified spoken `"stop"` immediately cancels pending actions and records `SPOKEN_STOP` in SQLCipher `AuditEvent` log.
+  3. `wakeFgsStartsCapturesBenchmarkHandoverAndRespectsBatteryModesAndStop`: Verified live `FridayAssistantService` (`microphone` FGS) startup, wake-to-listening handover benchmark (`WAKE_TO_LISTENING` `p50 = 411 ms`, `p95 = 411 ms`), battery policy enforcement, and clean stop.
+- **Secret scan:** `0` leaked API keys, `Authorization: Bearer` headers, or `?key=` WebSocket URLs in `logcat`.
+
+---
+
 ## Failed Tests
 - None.
 
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, and physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks.
-- **Phases P4–P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, and Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks.
+- **Phases P5–P8:** Not yet implemented or tested.

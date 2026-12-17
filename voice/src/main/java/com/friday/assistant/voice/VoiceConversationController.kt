@@ -43,6 +43,7 @@ import com.friday.assistant.tools.router.FastPathMatch
 import com.friday.assistant.tools.router.FastPathRouter
 import com.friday.assistant.wake.PcmAudioMath
 import com.friday.assistant.wake.SherpaSileroVad
+import com.friday.assistant.wake.WakeWordEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -116,6 +117,7 @@ data class ConversationUiState(
     val messages: List<ConversationMessage> = emptyList(),
     val inputLevelDbfs: Float = -90f,
     val lastFirstAudioLatencyMs: Long? = null,
+    val lastWakeToListeningMs: Long? = null,
     val aecActive: Boolean = false
 )
 
@@ -138,7 +140,8 @@ class VoiceConversationController @Inject constructor(
     private val ttsSpeechEngine: TtsSpeechEngine,
     private val toolRegistry: ToolRegistry,
     private val latencyTracker: LatencyTracker,
-    private val auditLogger: AuditLogger
+    private val auditLogger: AuditLogger,
+    private val wakeWordEngine: WakeWordEngine
 ) {
     private sealed interface GateDecision {
         data class CandidateSelected(val candidate: PendingCandidateUi) : GateDecision
@@ -202,6 +205,7 @@ class VoiceConversationController @Inject constructor(
         if (_uiState.value.voiceState == VoiceState.SPEAKING) {
             interruptPlaybackInternal(notifyProvider = true)
         }
+        runCatching { wakeWordEngine.stop() }
         ignoreCurrentTurnAudio.set(false)
         cancelIdleTimer()
 
@@ -223,6 +227,34 @@ class VoiceConversationController @Inject constructor(
                 )
             }
         }
+    }
+
+    suspend fun startWakeTriggeredTurn(
+        detectedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
+        triggerSource: String = "WAKE_WORD"
+    ) {
+        if (!hasRecordAudioPermission()) {
+            _uiState.update {
+                it.copy(errorBanner = "Microphone permission is required for voice activation.")
+            }
+            return
+        }
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        if (audioManager.mode == AudioManager.MODE_IN_CALL ||
+            audioManager.mode == AudioManager.MODE_RINGTONE
+        ) {
+            SafeLog.w(TAG, "Ignoring $triggerSource trigger during active telephony call")
+            return
+        }
+
+        if (_uiState.value.voiceState == VoiceState.SPEAKING) {
+            interruptPlaybackInternal(notifyProvider = true)
+        }
+        runCatching { wakeWordEngine.stop() }
+        ignoreCurrentTurnAudio.set(false)
+        cancelIdleTimer()
+        pttUsingAsr.set(true)
+        startAsrTurn(wakeDetectedAtElapsedMs = detectedAtElapsedMs, triggerSource = triggerSource)
     }
 
     suspend fun stopPushToTalk() {
@@ -257,6 +289,23 @@ class VoiceConversationController @Inject constructor(
     suspend fun sendTextPrompt(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
+
+        if (isStopPhrase(clean)) {
+            appendOrUpdateTranscript(isUser = true, delta = clean, isFinal = true, replaceStreaming = false)
+            interrupt()
+            auditLogger.log(
+                AuditEvent(
+                    category = "VOICE",
+                    action = "SPOKEN_STOP",
+                    summary = "Stopped active turn via stop command",
+                    riskLevel = RiskLevel.LOW,
+                    outcome = "SUCCESS"
+                )
+            )
+            appendOrUpdateTranscript(isUser = false, delta = "Stopped.", isFinal = true, replaceStreaming = false)
+            _uiState.update { it.copy(statusNote = "Stopped by command") }
+            return
+        }
 
         if (_uiState.value.voiceState == VoiceState.SPEAKING) {
             interruptPlaybackInternal(notifyProvider = true)
@@ -314,16 +363,17 @@ class VoiceConversationController @Inject constructor(
 
     suspend fun interrupt() {
         activeGateDeferred?.complete(GateDecision.Rejected("Interrupted"))
+        asrJob?.cancel()
+        asrJob = null
+        isPttStreaming.set(false)
+        runCatching { liveAsrSession.cancel() }
         interruptPlaybackInternal(notifyProvider = true)
-        if (_uiState.value.isPushToTalkActive) {
-            isPttStreaming.set(false)
-            liveAsrSession.cancel()
-        }
         _uiState.update {
             it.copy(
                 voiceState = VoiceState.IDLE,
                 isPushToTalkActive = false,
                 pendingConfirmation = null,
+                inputLevelDbfs = -90f,
                 statusNote = "Interrupted"
             )
         }
@@ -376,6 +426,7 @@ class VoiceConversationController @Inject constructor(
             }
 
             val settings = settingsRepository.settings.first()
+            runCatching { wakeWordEngine.stop() }
             val newSignal = CompletableDeferred<Boolean>()
             connectedSignal = newSignal
             pendingAudioChunks.set(0)
@@ -604,6 +655,22 @@ class VoiceConversationController @Inject constructor(
             }
             is ProviderEvent.TranscriptDelta -> {
                 cancelIdleTimer()
+                if (event.isUser && isStopPhrase(event.text)) {
+                    SafeLog.i(TAG, "Spoken stop phrase detected in live transcript")
+                    interrupt()
+                    scope.launch {
+                        auditLogger.log(
+                            AuditEvent(
+                                category = "VOICE",
+                                action = "SPOKEN_STOP",
+                                summary = "Stopped active turn from live transcript",
+                                riskLevel = RiskLevel.LOW,
+                                outcome = "SUCCESS"
+                            )
+                        )
+                    }
+                    return
+                }
                 if (!event.isUser) {
                     recordFirstResponseLatencyIfNeeded()
                 }
@@ -675,7 +742,10 @@ class VoiceConversationController @Inject constructor(
         }
     }
 
-    private fun startAsrTurn() {
+    private fun startAsrTurn(
+        wakeDetectedAtElapsedMs: Long = 0L,
+        triggerSource: String = "PTT"
+    ) {
         asrJob?.cancel()
         asrJob = scope.launch {
             val settings = settingsRepository.settings.first()
@@ -687,9 +757,12 @@ class VoiceConversationController @Inject constructor(
                     statusNote = "Listening (${settings.language.bcp47})..."
                 )
             }
+            var readyRecorded = false
             val outcome = try {
                 micHeldByAsr.set(true)
-                delay(60L)
+                if (captureJob?.isActive == true) {
+                    delay(60L)
+                }
                 liveAsrSession.recognizeSingleTurn(
                     localeBcp47 = settings.language.bcp47,
                     onPartialResult = { partial ->
@@ -702,6 +775,25 @@ class VoiceConversationController @Inject constructor(
                     },
                     onRmsChangedDb = { rmsDb ->
                         _uiState.update { it.copy(inputLevelDbfs = rmsDb.coerceIn(-90f, 0f)) }
+                    },
+                    onReadyForSpeech = {
+                        if (!readyRecorded && wakeDetectedAtElapsedMs > 0L) {
+                            readyRecorded = true
+                            val wakeMs = (SystemClock.elapsedRealtime() - wakeDetectedAtElapsedMs).coerceAtLeast(1L)
+                            latencyTracker.record(LatencyStage.WAKE_TO_LISTENING, wakeMs)
+                            _uiState.update { it.copy(lastWakeToListeningMs = wakeMs) }
+                            scope.launch {
+                                auditLogger.log(
+                                    AuditEvent(
+                                        category = "VOICE",
+                                        action = "WAKE_TO_LISTENING",
+                                        summary = "$triggerSource handover ready in ${wakeMs} ms",
+                                        riskLevel = RiskLevel.LOW,
+                                        outcome = "SUCCESS"
+                                    )
+                                )
+                            }
+                        }
                     }
                 )
             } finally {
@@ -717,6 +809,20 @@ class VoiceConversationController @Inject constructor(
                     isFinal = true,
                     replaceStreaming = true
                 )
+                if (isStopPhrase(finalText)) {
+                    interrupt()
+                    auditLogger.log(
+                        AuditEvent(
+                            category = "VOICE",
+                            action = "SPOKEN_STOP",
+                            summary = "Stopped via spoken phrase ($triggerSource)",
+                            riskLevel = RiskLevel.LOW,
+                            outcome = "SUCCESS"
+                        )
+                    )
+                    _uiState.update { it.copy(statusNote = "Stopped by voice") }
+                    return@launch
+                }
                 endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
                 firstResponseRecorded.set(false)
 
@@ -1172,6 +1278,8 @@ class VoiceConversationController @Inject constructor(
         val norm = phrase.trim().lowercase().replace(Regex("[^a-z0-9\\s']"), "")
         return norm in setOf("no", "nope", "cancel", "stop", "don't", "dont", "abort", "nahi", "mat karo")
     }
+
+    internal fun isStopPhrase(phrase: String): Boolean = isStopCommand(phrase)
 
     @SuppressLint("MissingPermission")
     private suspend fun runMicCaptureAndBargeInLoop() {
@@ -1666,5 +1774,28 @@ class VoiceConversationController @Inject constructor(
         private const val AEC_CONVERGENCE_MS = 450L
         private const val IDLE_DISCONNECT_MS = 90_000L
         private const val CONFIRMATION_TIMEOUT_MS = 30_000L
+        private val STOP_PHRASES = setOf(
+            "stop",
+            "stop friday",
+            "hey friday stop",
+            "friday stop",
+            "cancel",
+            "cancel friday",
+            "stop listening",
+            "stop talking",
+            "quiet",
+            "be quiet",
+            "shut up",
+            "ruko",
+            "band karo"
+        )
+
+        fun isStopCommand(phrase: String): Boolean {
+            val norm = phrase.trim().lowercase()
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return norm in STOP_PHRASES
+        }
     }
 }

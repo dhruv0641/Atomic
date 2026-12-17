@@ -54,6 +54,7 @@ data class WakeCaptureDiagnostics(
     val decodeP95Us: Long = 0L,
     val activeAudioDevice: String? = null,
     val keywordsThreshold: Float = 0.25f,
+    val numThreads: Int = 1,
     val modelProfile: WakeModelProfile = WakeModelProfile.ZH_EN_PHONEME,
     val lastError: String? = null
 )
@@ -117,18 +118,20 @@ class SherpaWakeWordEngine @Inject constructor(
     private val _diagnostics = MutableStateFlow(WakeCaptureDiagnostics())
     val diagnostics: StateFlow<WakeCaptureDiagnostics> = _diagnostics.asStateFlow()
 
-    override suspend fun start(keyword: String, sensitivity: Float) {
+    override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) {
         lifecycleMutex.withLock {
             if (captureJob?.isActive == true) {
                 return
             }
+            val threads = numThreads.coerceIn(1, 2)
             val threshold = PcmAudioMath.sensitivityToThreshold(sensitivity)
             _diagnostics.value = WakeCaptureDiagnostics(
                 isCapturing = true,
-                keywordsThreshold = threshold
+                keywordsThreshold = threshold,
+                numThreads = threads
             )
             captureJob = scope.launch {
-                runCaptureLoop(threshold)
+                runCaptureLoop(threshold, threads)
             }
         }
     }
@@ -146,7 +149,8 @@ class SherpaWakeWordEngine @Inject constructor(
 
     fun createSpotter(
         keywordsThreshold: Float = 0.25f,
-        keywordsScore: Float = 1.5f
+        keywordsScore: Float = 1.5f,
+        numThreads: Int = 1
     ): KeywordSpotter {
         val transducer = OnlineTransducerModelConfig(
             encoder = "$ZH_EN_DIR/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
@@ -160,7 +164,7 @@ class SherpaWakeWordEngine @Inject constructor(
                 transducer = transducer,
                 tokens = "$dir/tokens.txt",
                 modelType = "zipformer2",
-                numThreads = 2
+                numThreads = numThreads.coerceIn(1, 2)
             ),
             maxActivePaths = 4,
             keywordsFile = "$dir/keywords.txt",
@@ -222,7 +226,7 @@ class SherpaWakeWordEngine @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun runCaptureLoop(keywordsThreshold: Float) {
+    private suspend fun runCaptureLoop(keywordsThreshold: Float, numThreads: Int) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var spotter: KeywordSpotter? = null
         var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
@@ -230,7 +234,7 @@ class SherpaWakeWordEngine @Inject constructor(
         var recordingCallback: AudioManager.AudioRecordingCallback? = null
 
         try {
-            spotter = createSpotter(keywordsThreshold = keywordsThreshold)
+            spotter = createSpotter(keywordsThreshold = keywordsThreshold, numThreads = numThreads)
             stream = spotter.createStream()
 
             val minBufBytes = AudioRecord.getMinBufferSize(

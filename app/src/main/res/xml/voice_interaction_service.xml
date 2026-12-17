@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.friday.assistant.system.FridayRecognitionService"
+    android:sessionService="com.friday.assistant.system.FridayVoiceInteractionSessionService"
+    android:settingsActivity="com.friday.assistant.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />

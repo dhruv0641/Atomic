@@ -181,7 +181,8 @@ class Phase3ToolsAndConfirmationInstrumentedTest {
                     ttsSpeechEngine = tts,
                     toolRegistry = registry,
                     latencyTracker = latency,
-                    auditLogger = audit
+                    auditLogger = audit,
+                    wakeWordEngine = NoopWakeEngine
                 )
 
                 // A. Fast Path with ZERO configured providers (offline, 0 cloud calls)
@@ -296,7 +297,7 @@ class Phase3ToolsAndConfirmationInstrumentedTest {
 
     private object NoopWakeEngine : WakeWordEngine {
         override val detections: Flow<WakeDetectionEvent> = emptyFlow()
-        override suspend fun start(keyword: String, sensitivity: Float) = Unit
+        override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) = Unit
         override suspend fun stop() = Unit
     }
 

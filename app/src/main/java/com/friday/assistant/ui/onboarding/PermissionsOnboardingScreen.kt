@@ -1,6 +1,7 @@
 package com.friday.assistant.ui.onboarding
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -29,14 +31,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.friday.assistant.system.OxygenOsGuideHelper
 import com.friday.assistant.ui.theme.FridayAmber
 import com.friday.assistant.ui.theme.FridayGreen
+
+private enum class SpecialActionType {
+    NONE,
+    OVERLAY,
+    DEFAULT_ASSISTANT,
+    BATTERY_OPTIMIZATION
+}
 
 private data class PermissionExplanation(
     val title: String,
     val phase: String,
     val reason: String,
     val runtimePermissions: List<String> = emptyList(),
+    val specialAction: SpecialActionType = SpecialActionType.NONE,
     val buttonLabel: String = "Grant Permission"
 )
 
@@ -74,6 +88,27 @@ private val permissionCatalog = listOf(
         buttonLabel = "Grant SMS & Calendar"
     ),
     PermissionExplanation(
+        title = "Floating Stop Button (SYSTEM_ALERT_WINDOW)",
+        phase = "Phase 4",
+        reason = "Optional. Displays a draggable '■ STOP Friday' button over other apps whenever Friday is actively listening, thinking, or speaking.",
+        specialAction = SpecialActionType.OVERLAY,
+        buttonLabel = "Allow Display Over Apps"
+    ),
+    PermissionExplanation(
+        title = "Default Digital Assistant",
+        phase = "Phase 4",
+        reason = "Optional. Lets power-button / assistant gestures trigger Friday and enables Android's while-in-use microphone service exemption.",
+        specialAction = SpecialActionType.DEFAULT_ASSISTANT,
+        buttonLabel = "Set Default Assistant"
+    ),
+    PermissionExplanation(
+        title = "OxygenOS Battery Optimization",
+        phase = "Phase 4",
+        reason = "Prevents OxygenOS 17 background process killer from stopping the active microphone service during wake-word listening.",
+        specialAction = SpecialActionType.BATTERY_OPTIMIZATION,
+        buttonLabel = "Allow Unrestricted Battery"
+    ),
+    PermissionExplanation(
         title = "Notification Access",
         phase = "Phase 6",
         reason = "Reads incoming notifications (treated as untrusted data) and sends Direct Reply via RemoteInput after your confirmation."
@@ -82,11 +117,6 @@ private val permissionCatalog = listOf(
         title = "Accessibility Service (Allowlisted Apps Only)",
         phase = "Phase 6",
         reason = "Reads the UI tree and performs step-by-step actions strictly on apps you allowlist. Financial, UPI, authenticator, and password apps are permanently blocked."
-    ),
-    PermissionExplanation(
-        title = "OxygenOS Battery & Auto-Launch",
-        phase = "Phase 4",
-        reason = "Prevents OxygenOS 17 background process killer from stopping the active microphone service during wake-word listening."
     )
 )
 
@@ -96,13 +126,34 @@ fun PermissionsOnboardingScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val multiLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         permissionRefreshTick++
     }
+
+    val settingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        permissionRefreshTick++
+    }
+
+    @Suppress("UNUSED_EXPRESSION")
+    permissionRefreshTick
+    val sysSnapshot = OxygenOsGuideHelper.inspect(context)
 
     Column(
         modifier = modifier
@@ -121,15 +172,20 @@ fun PermissionsOnboardingScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // Read tick so Compose refreshes badges after permission dialog returns
-        @Suppress("UNUSED_EXPRESSION")
-        permissionRefreshTick
-
         permissionCatalog.forEach { item ->
             val hasRuntime = item.runtimePermissions.isNotEmpty()
-            val allGranted = hasRuntime && item.runtimePermissions.all { perm ->
+            val runtimeGranted = hasRuntime && item.runtimePermissions.all { perm ->
                 ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
             }
+            val specialGranted = when (item.specialAction) {
+                SpecialActionType.OVERLAY -> sysSnapshot.canDrawOverlays
+                SpecialActionType.DEFAULT_ASSISTANT -> sysSnapshot.isDefaultAssistant
+                SpecialActionType.BATTERY_OPTIMIZATION -> sysSnapshot.isIgnoringBatteryOptimizations
+                SpecialActionType.NONE -> false
+            }
+            val isGranted = runtimeGranted || specialGranted
+            val hasAction = hasRuntime || item.specialAction != SpecialActionType.NONE
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -151,12 +207,12 @@ fun PermissionsOnboardingScreen(
                         )
                         Text(
                             text = when {
-                                allGranted -> "Granted"
-                                hasRuntime -> "Optional (${item.phase})"
+                                isGranted -> "Granted"
+                                hasAction -> "Optional (${item.phase})"
                                 else -> item.phase
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (allGranted) FridayGreen else FridayAmber
+                            color = if (isGranted) FridayGreen else FridayAmber
                         )
                     }
                     Text(
@@ -164,10 +220,27 @@ fun PermissionsOnboardingScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (hasRuntime && !allGranted) {
+                    if (hasRuntime && !isGranted) {
                         OutlinedButton(
                             onClick = {
                                 multiLauncher.launch(item.runtimePermissions.toTypedArray())
+                            }
+                        ) {
+                            Text(item.buttonLabel)
+                        }
+                    } else if (item.specialAction != SpecialActionType.NONE && !isGranted) {
+                        OutlinedButton(
+                            onClick = {
+                                val intent: Intent = when (item.specialAction) {
+                                    SpecialActionType.OVERLAY ->
+                                        OxygenOsGuideHelper.buildOverlayPermissionIntent(context)
+                                    SpecialActionType.DEFAULT_ASSISTANT ->
+                                        OxygenOsGuideHelper.buildAssistantRoleIntent(context)
+                                    SpecialActionType.BATTERY_OPTIMIZATION ->
+                                        OxygenOsGuideHelper.buildBatteryOptimizationIntent(context)
+                                    SpecialActionType.NONE -> return@OutlinedButton
+                                }
+                                runCatching { settingsLauncher.launch(intent) }
                             }
                         ) {
                             Text(item.buttonLabel)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,15 +30,32 @@ class LiveAsrSession @Inject constructor(
     private var activeRecognizer: SpeechRecognizer? = null
     private var activeDeferred: CompletableDeferred<AsrRecognitionOutcome>? = null
     private var usingOnDevice = false
+    private val cachedOnDeviceLocales = ConcurrentHashMap<String, Boolean>()
+
+    suspend fun prewarmLocale(localeBcp47: String) {
+        if (cachedOnDeviceLocales.containsKey(localeBcp47)) return
+        val reports = runCatching { asrProbe.checkLocales(listOf(localeBcp47)) }.getOrNull()
+        val status = reports?.firstOrNull()?.status
+        if (status != null) {
+            cachedOnDeviceLocales[localeBcp47] = (status == OnDeviceLocaleSupportStatus.INSTALLED)
+        }
+    }
 
     suspend fun recognizeSingleTurn(
         localeBcp47: String,
         onPartialResult: (String) -> Unit,
-        onRmsChangedDb: (Float) -> Unit
+        onRmsChangedDb: (Float) -> Unit,
+        onReadyForSpeech: () -> Unit = {}
     ): AsrRecognitionOutcome {
-        val reports = runCatching { asrProbe.checkLocales(listOf(localeBcp47)) }.getOrNull()
-        val status = reports?.firstOrNull()?.status
-        val preferOnDevice = status == OnDeviceLocaleSupportStatus.INSTALLED
+        val preferOnDevice = cachedOnDeviceLocales[localeBcp47] ?: run {
+            val reports = runCatching { asrProbe.checkLocales(listOf(localeBcp47)) }.getOrNull()
+            val status = reports?.firstOrNull()?.status
+            val installed = status == OnDeviceLocaleSupportStatus.INSTALLED
+            if (status != null) {
+                cachedOnDeviceLocales[localeBcp47] = installed
+            }
+            installed
+        }
 
         val deferred = CompletableDeferred<AsrRecognitionOutcome>()
         activeDeferred = deferred
@@ -56,6 +74,7 @@ class LiveAsrSession @Inject constructor(
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     SafeLog.d(TAG, "ASR ready (onDevice=$usingOnDevice, locale=$localeBcp47)")
+                    onReadyForSpeech()
                 }
 
                 override fun onBeginningOfSpeech() {}

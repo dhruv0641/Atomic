@@ -287,7 +287,7 @@ class Phase2ProvidersVoiceInstrumentedTest {
                     override val detections: Flow<WakeDetectionEvent> = MutableStateFlow(
                         WakeDetectionEvent("Hey Friday", 0f, 0L)
                     )
-                    override suspend fun start(keyword: String, sensitivity: Float) = Unit
+                    override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) = Unit
                     override suspend fun stop() = Unit
                 }
                 val controller = VoiceConversationController(
@@ -300,7 +300,8 @@ class Phase2ProvidersVoiceInstrumentedTest {
                     ttsSpeechEngine = tts,
                     toolRegistry = ToolRegistry(emptySet()),
                     latencyTracker = LatencyTracker(),
-                    auditLogger = audit
+                    auditLogger = audit,
+                    wakeWordEngine = noopWake
                 )
 
                 controller.sendTextPrompt("Say OK")

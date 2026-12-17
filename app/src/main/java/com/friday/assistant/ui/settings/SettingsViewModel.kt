@@ -1,7 +1,11 @@
 package com.friday.assistant.ui.settings
 
+import android.Manifest
+import android.app.StatusBarManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.friday.assistant.core.safety.ScreenControlPolicy
@@ -18,6 +22,13 @@ import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.ProviderView
 import com.friday.assistant.settings.SettingsRepository
 import com.friday.assistant.settings.ThemeMode
+import com.friday.assistant.system.FridayAssistantService
+import com.friday.assistant.system.OxygenOsGuideHelper
+import com.friday.assistant.system.SystemIntegrationSnapshot
+import com.friday.assistant.wake.SherpaWakeWordEngine
+import com.friday.assistant.wake.WakeCaptureDiagnostics
+import com.friday.assistant.wake.WakeRuntimeRegistry
+import com.friday.assistant.wake.WakeRuntimeSnapshot
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -45,7 +57,8 @@ data class SettingsUiState(
     val testingProviderIds: Set<String> = emptySet(),
     val providerTestResults: Map<String, ProviderTestResult> = emptyMap(),
     val statusBanner: String? = null,
-    val exportedBackupJson: String? = null
+    val exportedBackupJson: String? = null,
+    val systemIntegration: SystemIntegrationSnapshot = SystemIntegrationSnapshot()
 )
 
 private data class SettingsAuxState(
@@ -53,7 +66,8 @@ private data class SettingsAuxState(
     val testingIds: Set<String>,
     val testResults: Map<String, ProviderTestResult>,
     val banner: String?,
-    val backupJson: String?
+    val backupJson: String?,
+    val systemIntegration: SystemIntegrationSnapshot
 )
 
 @HiltViewModel
@@ -62,7 +76,9 @@ class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val providerRepository: ProviderRepository,
     private val providerConnectionTester: ProviderConnectionTester,
-    private val backupExporter: BackupExporter
+    private val backupExporter: BackupExporter,
+    private val wakeRuntimeRegistry: WakeRuntimeRegistry,
+    private val wakeWordEngine: SherpaWakeWordEngine
 ) : ViewModel() {
 
     private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
@@ -70,20 +86,27 @@ class SettingsViewModel @Inject constructor(
     private val providerTestResultsFlow = MutableStateFlow<Map<String, ProviderTestResult>>(emptyMap())
     private val statusBannerFlow = MutableStateFlow<String?>(null)
     private val exportedBackupJsonFlow = MutableStateFlow<String?>(null)
+    private val systemIntegrationFlow = MutableStateFlow(OxygenOsGuideHelper.inspect(context))
+
+    val wakeRuntimeState: StateFlow<WakeRuntimeSnapshot> = wakeRuntimeRegistry.state
+    val wakeDiagnostics: StateFlow<WakeCaptureDiagnostics> = wakeWordEngine.diagnostics
 
     private val auxStateFlow = combine(
         installedAppsFlow,
         testingProviderIdsFlow,
         providerTestResultsFlow,
         statusBannerFlow,
-        exportedBackupJsonFlow
-    ) { apps, testingIds, testResults, banner, backupJson ->
+        exportedBackupJsonFlow,
+        systemIntegrationFlow
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
         SettingsAuxState(
-            apps = apps,
-            testingIds = testingIds,
-            testResults = testResults,
-            banner = banner,
-            backupJson = backupJson
+            apps = values[0] as List<InstalledAppInfo>,
+            testingIds = values[1] as Set<String>,
+            testResults = values[2] as Map<String, ProviderTestResult>,
+            banner = values[3] as String?,
+            backupJson = values[4] as String?,
+            systemIntegration = values[5] as SystemIntegrationSnapshot
         )
     }
 
@@ -99,7 +122,8 @@ class SettingsViewModel @Inject constructor(
             testingProviderIds = aux.testingIds,
             providerTestResults = aux.testResults,
             statusBanner = aux.banner,
-            exportedBackupJson = aux.backupJson
+            exportedBackupJson = aux.backupJson,
+            systemIntegration = aux.systemIntegration
         )
     }.stateIn(
         scope = viewModelScope,
@@ -109,6 +133,11 @@ class SettingsViewModel @Inject constructor(
 
     init {
         loadInstalledApps()
+        refreshSystemIntegration()
+    }
+
+    fun refreshSystemIntegration() {
+        systemIntegrationFlow.value = OxygenOsGuideHelper.inspect(context)
     }
 
     private fun loadInstalledApps() {
@@ -205,6 +234,32 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setWakeWordEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (enabled && !hasMic) {
+                statusBannerFlow.value = "Grant Microphone permission before enabling 'Hey Friday' wake listening."
+                return@launch
+            }
+            settingsRepository.update { it.copy(wakeWordEnabled = enabled) }
+            val current = settingsRepository.settings.first()
+            if (enabled) {
+                if (current.batteryMode == BatteryMode.BATTERY_SAVER) {
+                    statusBannerFlow.value = "Wake enabled, but Battery Saver mode keeps wake service off. Switch to Balanced or Low Latency."
+                } else {
+                    FridayAssistantService.startOrSync(context)
+                    statusBannerFlow.value = "Hey Friday wake listener started."
+                }
+            } else {
+                FridayAssistantService.stopService(context)
+                statusBannerFlow.value = "Hey Friday wake listener stopped."
+            }
+        }
+    }
+
     fun updateAssistantProfile(name: String, personality: String) {
         viewModelScope.launch {
             settingsRepository.update {
@@ -225,6 +280,10 @@ class SettingsViewModel @Inject constructor(
                     wakeSensitivity = sensitivity.coerceIn(0.1f, 0.95f)
                 )
             }
+            val current = settingsRepository.settings.first()
+            if (current.wakeWordEnabled && current.batteryMode != BatteryMode.BATTERY_SAVER) {
+                FridayAssistantService.startOrSync(context)
+            }
         }
     }
 
@@ -237,6 +296,12 @@ class SettingsViewModel @Inject constructor(
     fun setBatteryMode(mode: BatteryMode) {
         viewModelScope.launch {
             settingsRepository.update { it.copy(batteryMode = mode) }
+            val current = settingsRepository.settings.first()
+            if (current.wakeWordEnabled && mode != BatteryMode.BATTERY_SAVER) {
+                FridayAssistantService.startOrSync(context)
+            } else if (mode == BatteryMode.BATTERY_SAVER) {
+                FridayAssistantService.stopService(context)
+            }
         }
     }
 
@@ -259,6 +324,20 @@ class SettingsViewModel @Inject constructor(
     fun removeAllowedApp(packageName: String) {
         viewModelScope.launch {
             settingsRepository.removeAllowedApp(packageName)
+        }
+    }
+
+    fun requestAddQuickSettingsTile() {
+        OxygenOsGuideHelper.requestAddQuickSettingsTile(context) { status ->
+            statusBannerFlow.value = when (status) {
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                    "Friday Quick Settings tile added."
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                    "Friday Quick Settings tile is already in Quick Settings."
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED ->
+                    "Quick Settings tile request dismissed."
+                else -> "You can add the Friday tile from Quick Settings edit mode."
+            }
         }
     }
 
