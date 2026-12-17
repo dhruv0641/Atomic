@@ -326,6 +326,247 @@ class Phase2ProvidersVoiceInstrumentedTest {
         }
     }
 
+    @Test
+    fun liveAsrSessionRecoversTranscriptOverPcmPipeOnDeviceAndSystem() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var tts: android.speech.tts.TextToSpeech? = null
+        val initOk = withTimeout(10_000L) {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                tts = android.speech.tts.TextToSpeech(context) { status ->
+                    if (cont.isActive) cont.resume(status == android.speech.tts.TextToSpeech.SUCCESS) {}
+                }
+            }
+        }
+        assertTrue(initOk && tts != null)
+        val engine = tts!!
+        val wavFile = File(context.cacheDir, "asr_reg_cmd.wav").apply { delete() }
+        try {
+            engine.language = java.util.Locale.forLanguageTag("en-IN")
+            val synthOk = withTimeout(10_000L) {
+                kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                    engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) { if (cont.isActive) cont.resume(true) {} }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { if (cont.isActive) cont.resume(false) {} }
+                        override fun onError(utteranceId: String?, errorCode: Int) { if (cont.isActive) cont.resume(false) {} }
+                    })
+                    engine.synthesizeToFile("turn on the flashlight", null, wavFile, "asr_reg_1")
+                }
+            }
+            assertTrue(synthOk && wavFile.exists())
+            val pcm16k = decodeWavTo16kPcmBytes(wavFile.readBytes())
+
+            val noopWake = object : WakeWordEngine {
+                override val detections: Flow<WakeDetectionEvent> = MutableStateFlow(
+                    WakeDetectionEvent("Hey Friday", 0f, 0L)
+                )
+                override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) = Unit
+                override suspend fun stop() = Unit
+            }
+            val liveAsr = LiveAsrSession(context, OnDeviceAsrProbe(context, noopWake))
+
+            val testScope = this@runBlocking
+            suspend fun runPipe(forceSystem: Boolean): com.friday.assistant.voice.AsrRecognitionOutcome {
+                val pipe = android.os.ParcelFileDescriptor.createPipe()
+                val readFd = pipe[0]
+                val writeFd = pipe[1]
+                val writerJob = testScope.launch(Dispatchers.IO) {
+                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { out ->
+                        var off = 0
+                        while (off < pcm16k.size) {
+                            val len = minOf(640, pcm16k.size - off)
+                            out.write(pcm16k, off, len)
+                            out.flush()
+                            off += len
+                            delay(20L)
+                        }
+                        val silence = ByteArray(640)
+                        repeat(45) {
+                            out.write(silence)
+                            out.flush()
+                            delay(20L)
+                        }
+                    }
+                    runCatching { readFd.close() }
+                }
+                return try {
+                    withTimeout(15_000L) {
+                        liveAsr.recognizeFromPcmPipeForTest(
+                            localeBcp47 = "en-IN",
+                            audioSourcePipe = readFd,
+                            forceSystemRecognizer = forceSystem
+                        )
+                    }
+                } finally {
+                    writerJob.join()
+                }
+            }
+
+            val onDeviceOutcome = runPipe(forceSystem = false)
+            assertTrue(
+                "Expected on-device LiveAsrSession to recover speech over pipe, got=$onDeviceOutcome",
+                onDeviceOutcome.text?.lowercase()?.contains("flashlight") == true
+            )
+
+            val systemOutcome = runPipe(forceSystem = true)
+            assertTrue(
+                "Expected system LiveAsrSession to recover speech over pipe, got=$systemOutcome",
+                systemOutcome.text?.lowercase()?.contains("flashlight") == true
+            )
+        } finally {
+            wavFile.delete()
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun voiceControllerQuickTapPromotesPttAndSuspendsCommunicationModeDuringAsr() = runBlocking {
+        withTimeout(25_000L) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val audioManager = context.getSystemService(AudioManager::class.java)
+            if (audioManager.mode == AudioManager.MODE_IN_CALL ||
+                audioManager.mode == AudioManager.MODE_RINGTONE
+            ) {
+                return@withTimeout
+            }
+            val modeBefore = audioManager.mode
+            val testDir = File(context.noBackupFilesDir, "p2_ptt_${System.nanoTime()}").apply { mkdirs() }
+            val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.SECONDS)
+                .writeTimeout(5, TimeUnit.SECONDS)
+                .build()
+            val tts = TtsSpeechEngine(context)
+            val vad = SherpaSileroVad(context)
+
+            try {
+                val settingsDs = PreferenceDataStoreFactory.create(scope = repoScope) {
+                    File(testDir, "settings.preferences_pb")
+                }
+                val providerDs = PreferenceDataStoreFactory.create(scope = repoScope) {
+                    File(testDir, "providers.preferences_pb")
+                }
+                val audit = InMemoryAudit()
+                val settingsRepo = SettingsRepository(settingsDs, audit)
+                val vault = EncryptedKeyVault(File(testDir, "keys.enc"), KeystoreCryptoManager())
+                val providerRepo = ProviderRepository(providerDs, vault, audit)
+
+                val textServer = MockWebServer().also { it.start(); servers += it }
+                textServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "application/json")
+                        .setBody("""{"choices":[{"message":{"content":"Ready."}}]}""")
+                )
+
+                providerRepo.saveProvider(
+                    ProviderConfig(
+                        id = "txt1",
+                        name = "Compat Text",
+                        type = ProviderType.OPENAI_COMPATIBLE_TEXT,
+                        baseUrl = "http://127.0.0.1:${textServer.port}/v1",
+                        model = "gpt-test",
+                        priority = 1,
+                        timeoutMs = 5_000L
+                    ),
+                    "sk-proj-TextTestKey123456"
+                )
+
+                val coordinator = FailoverProviderCoordinator(
+                    providerRepository = providerRepo,
+                    okHttpClient = client,
+                    sessionResumptionStore = SessionResumptionStore(),
+                    auditLogger = audit
+                )
+                val noopWake = object : WakeWordEngine {
+                    override val detections: Flow<WakeDetectionEvent> = MutableStateFlow(
+                        WakeDetectionEvent("Hey Friday", 0f, 0L)
+                    )
+                    override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) = Unit
+                    override suspend fun stop() = Unit
+                }
+                val controller = VoiceConversationController(
+                    context = context,
+                    coordinator = coordinator,
+                    settingsRepository = settingsRepo,
+                    providerRepository = providerRepo,
+                    sileroVad = vad,
+                    liveAsrSession = LiveAsrSession(context, OnDeviceAsrProbe(context, noopWake)),
+                    ttsSpeechEngine = tts,
+                    toolRegistry = ToolRegistry(emptySet()),
+                    latencyTracker = LatencyTracker(),
+                    auditLogger = audit,
+                    wakeWordEngine = noopWake
+                )
+
+                // Start a text session (which enters MODE_IN_COMMUNICATION for TTS)
+                controller.sendTextPrompt("Hello")
+                while (controller.uiState.value.messages.none { !it.isUser } ||
+                    controller.uiState.value.voiceState != VoiceState.IDLE
+                ) {
+                    delay(40L)
+                }
+                assertTrue(controller.uiState.value.isSessionActive)
+
+                // Quick press + release (< 450ms) should promote to Tap-to-Talk & clean mic mode
+                controller.startPushToTalk()
+                delay(80L)
+                controller.stopPushToTalk(explicitTapDone = false)
+                assertTrue(
+                    "Quick tap on Hold-to-Talk must stay in LISTENING/PTT active",
+                    controller.uiState.value.isPushToTalkActive
+                )
+                val waitStart = android.os.SystemClock.elapsedRealtime()
+                while (audioManager.mode != modeBefore &&
+                    android.os.SystemClock.elapsedRealtime() - waitStart < 1_500L
+                ) {
+                    delay(20L)
+                }
+                assertEquals(
+                    "AudioManager mode must return to normal while ASR holds mic",
+                    modeBefore,
+                    audioManager.mode
+                )
+
+                controller.stopPushToTalk(explicitTapDone = true)
+                controller.interrupt()
+                controller.endSession()
+                assertEquals(modeBefore, audioManager.mode)
+            } finally {
+                tts.shutdown()
+                repoScope.cancel()
+                testDir.deleteRecursively()
+            }
+        }
+    }
+
+    private fun decodeWavTo16kPcmBytes(bytes: ByteArray): ByteArray {
+        val buf = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val channels = buf.getShort(22).toInt().coerceAtLeast(1)
+        val sampleRate = buf.getInt(24).coerceAtLeast(8000)
+        var pos = 12
+        var dataStart = 44
+        var dataLen = bytes.size - 44
+        while (pos + 8 <= bytes.size) {
+            val id = String(bytes, pos, 4, Charsets.US_ASCII)
+            val sz = buf.getInt(pos + 4)
+            if (id == "data") { dataStart = pos + 8; dataLen = sz.coerceAtMost(bytes.size - dataStart); break }
+            pos += 8 + sz
+        }
+        val frames = dataLen / (2 * channels)
+        val mono = ShortArray(frames)
+        var off = dataStart
+        for (i in 0 until frames) {
+            var sum = 0
+            for (c in 0 until channels) { sum += buf.getShort(off).toInt(); off += 2 }
+            mono[i] = (sum / channels).toShort()
+        }
+        val rawMono = PcmResampler.shortsToBytes(mono)
+        return if (sampleRate == 16000) rawMono else PcmResampler.resamplePcm16Bytes(rawMono, sampleRate, 16000)
+    }
+
     private class InMemoryAudit : AuditLogger {
         private val list = CopyOnWriteArrayList<AuditEvent>()
         private val flow = MutableStateFlow<List<AuditEvent>>(emptyList())

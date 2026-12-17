@@ -525,6 +525,7 @@ fun HomeScreen(
                 Text("Grant Microphone for Push-to-Talk")
             }
         } else {
+            val isPttActive by androidx.compose.runtime.rememberUpdatedState(conversationState.isPushToTalkActive)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -539,9 +540,14 @@ fun HomeScreen(
                         .pointerInput(activeProviders.isNotEmpty()) {
                             detectTapGestures(
                                 onPress = {
-                                    onPushToTalkStart()
-                                    tryAwaitRelease()
-                                    onPushToTalkStop()
+                                    if (isPttActive) {
+                                        tryAwaitRelease()
+                                        onToggleTapToTalk()
+                                    } else {
+                                        onPushToTalkStart()
+                                        tryAwaitRelease()
+                                        onPushToTalkStop()
+                                    }
                                 }
                             )
                         }
@@ -553,12 +559,16 @@ fun HomeScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Hold to Talk",
+                            contentDescription = "Hold or Tap to Talk",
                             tint = Color.Black
                         )
                         Spacer(modifier = Modifier.size(8.dp))
                         Text(
-                            text = if (conversationState.isPushToTalkActive) "Release to Send" else "Hold to Talk",
+                            text = if (conversationState.isPushToTalkActive) {
+                                "Listening • Tap/Release"
+                            } else {
+                                "Hold or Tap to Talk"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.Black

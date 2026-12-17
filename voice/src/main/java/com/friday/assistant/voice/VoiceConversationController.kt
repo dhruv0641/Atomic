@@ -181,6 +181,7 @@ class VoiceConversationController @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessionMutex = Mutex()
+    private val sessionAudioMutex = Mutex()
     private val toolGateMutex = Mutex()
     private val historySessionId = UUID.randomUUID().toString()
 
@@ -198,9 +199,16 @@ class VoiceConversationController @Inject constructor(
     private var connectedSignal: CompletableDeferred<Boolean>? = null
     @Volatile
     private var activeGateDeferred: CompletableDeferred<GateDecision>? = null
+    @Volatile
+    private var sessionFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var sessionPreviousAudioMode: Int = AudioManager.MODE_NORMAL
 
     private val isPttStreaming = AtomicBoolean(false)
     private val pttUsingAsr = AtomicBoolean(false)
+    private val pttPromotedToTap = AtomicBoolean(false)
+    private val pttPressedAtElapsedMs = AtomicLong(0L)
+    private val asrTurnSeq = AtomicLong(0L)
     private val micHeldByAsr = AtomicBoolean(false)
     private val serverTurnComplete = AtomicBoolean(false)
     private val ignoreCurrentTurnAudio = AtomicBoolean(false)
@@ -215,7 +223,7 @@ class VoiceConversationController @Inject constructor(
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    suspend fun startPushToTalk() {
+    suspend fun startPushToTalk(asTapToTalk: Boolean = false) {
         if (!hasRecordAudioPermission()) {
             _uiState.update {
                 it.copy(errorBanner = "Microphone permission is required for Push-to-Talk.")
@@ -236,7 +244,6 @@ class VoiceConversationController @Inject constructor(
         if (_uiState.value.voiceState == VoiceState.SPEAKING) {
             interruptPlaybackInternal(notifyProvider = true)
         }
-        runCatching { wakeWordEngine.stop() }
         ignoreCurrentTurnAudio.set(false)
         cancelIdleTimer()
 
@@ -244,9 +251,27 @@ class VoiceConversationController @Inject constructor(
             _uiState.value.activeProviderType == ProviderType.OPENAI_COMPATIBLE_TEXT
         if (useOnDeviceAsrFirst) {
             pttUsingAsr.set(true)
+            pttPromotedToTap.set(asTapToTalk)
+            pttPressedAtElapsedMs.set(if (asTapToTalk) 0L else SystemClock.elapsedRealtime())
+            // Mark LISTENING synchronously before suspending on wakeWordEngine.stop() so FGS never restarts wake
+            _uiState.update {
+                it.copy(
+                    voiceState = VoiceState.LISTENING,
+                    isPushToTalkActive = true,
+                    errorBanner = null,
+                    statusNote = if (asTapToTalk) {
+                        "Listening (tap Done when finished)..."
+                    } else {
+                        "Preparing mic..."
+                    }
+                )
+            }
+            runCatching { wakeWordEngine.stop() }
             startAsrTurn()
         } else {
             pttUsingAsr.set(false)
+            pttPromotedToTap.set(false)
+            pttPressedAtElapsedMs.set(SystemClock.elapsedRealtime())
             isPttStreaming.set(true)
             _uiState.update {
                 it.copy(
@@ -257,6 +282,7 @@ class VoiceConversationController @Inject constructor(
                     statusNote = "Listening (live audio)..."
                 )
             }
+            runCatching { wakeWordEngine.stop() }
         }
     }
 
@@ -281,39 +307,79 @@ class VoiceConversationController @Inject constructor(
         if (_uiState.value.voiceState == VoiceState.SPEAKING) {
             interruptPlaybackInternal(notifyProvider = true)
         }
-        runCatching { wakeWordEngine.stop() }
         ignoreCurrentTurnAudio.set(false)
         cancelIdleTimer()
         pttUsingAsr.set(true)
+        pttPromotedToTap.set(true)
+        pttPressedAtElapsedMs.set(0L)
+        // Set LISTENING synchronously before suspending on wakeWordEngine.stop()
+        _uiState.update {
+            it.copy(
+                voiceState = VoiceState.LISTENING,
+                isPushToTalkActive = true,
+                errorBanner = null,
+                statusNote = "Preparing mic..."
+            )
+        }
+        runCatching { wakeWordEngine.stop() }
         startAsrTurn(wakeDetectedAtElapsedMs = detectedAtElapsedMs, triggerSource = triggerSource)
     }
 
-    suspend fun stopPushToTalk() {
-        if (!_uiState.value.isPushToTalkActive) return
+    suspend fun stopPushToTalk(explicitTapDone: Boolean = false) {
+        val state = _uiState.value
         val usedAsr = pttUsingAsr.get()
-        isPttStreaming.set(false)
-        endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
-        firstResponseRecorded.set(false)
-
-        if (usedAsr) {
-            _uiState.update {
-                it.copy(
-                    isPushToTalkActive = false,
-                    voiceState = VoiceState.THINKING,
-                    statusNote = "Finalizing speech..."
-                )
-            }
-            liveAsrSession.finishListening()
+        val heldDurationMs = if (pttPromotedToTap.get()) {
+            QUICK_TAP_PROMOTE_MS
         } else {
-            _uiState.update {
-                it.copy(
-                    isPushToTalkActive = false,
-                    voiceState = VoiceState.THINKING,
-                    inputLevelDbfs = -90f,
-                    statusNote = "Waiting for response..."
-                )
+            val pressedAt = pttPressedAtElapsedMs.get()
+            if (pressedAt > 0L) (SystemClock.elapsedRealtime() - pressedAt).coerceAtLeast(0L) else QUICK_TAP_PROMOTE_MS
+        }
+        val action = decidePttReleaseAction(
+            isPushToTalkActive = state.isPushToTalkActive,
+            usedAsr = usedAsr,
+            heldDurationMs = heldDurationMs,
+            hasHeardSpeech = liveAsrSession.hasHeardSpeech(),
+            explicitTapDone = explicitTapDone
+        )
+
+        when (action) {
+            PttReleaseAction.IGNORE_NOT_ACTIVE -> return
+            PttReleaseAction.PROMOTE_TO_TAP_TO_TALK -> {
+                pttPromotedToTap.set(true)
+                _uiState.update {
+                    it.copy(statusNote = "Listening (tap Done when finished)...")
+                }
+                return
             }
-            coordinator.finishUserAudioTurn()
+            PttReleaseAction.FINISH_ASR_TURN -> {
+                isPttStreaming.set(false)
+                pttPromotedToTap.set(false)
+                endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
+                firstResponseRecorded.set(false)
+                _uiState.update {
+                    it.copy(
+                        isPushToTalkActive = false,
+                        voiceState = VoiceState.THINKING,
+                        statusNote = "Finalizing speech..."
+                    )
+                }
+                liveAsrSession.finishListening()
+            }
+            PttReleaseAction.FINISH_LIVE_AUDIO_TURN -> {
+                isPttStreaming.set(false)
+                pttPromotedToTap.set(false)
+                endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
+                firstResponseRecorded.set(false)
+                _uiState.update {
+                    it.copy(
+                        isPushToTalkActive = false,
+                        voiceState = VoiceState.THINKING,
+                        inputLevelDbfs = -90f,
+                        statusNote = "Waiting for response..."
+                    )
+                }
+                coordinator.finishUserAudioTurn()
+            }
         }
     }
 
@@ -393,11 +459,15 @@ class VoiceConversationController @Inject constructor(
     }
 
     suspend fun interrupt() {
+        asrTurnSeq.incrementAndGet()
         activeGateDeferred?.complete(GateDecision.Rejected("Interrupted"))
-        asrJob?.cancel()
+        val prevAsr = asrJob
         asrJob = null
         isPttStreaming.set(false)
+        pttPromotedToTap.set(false)
+        pttPressedAtElapsedMs.set(0L)
         runCatching { liveAsrSession.cancel() }
+        runCatching { prevAsr?.cancelAndJoin() }
         interruptPlaybackInternal(notifyProvider = true)
         _uiState.update {
             it.copy(
@@ -529,6 +599,7 @@ class VoiceConversationController @Inject constructor(
                     scope.launch { endSession() }
                 }
             }
+            sessionPreviousAudioMode = previousAudioMode
             audioManager.addOnModeChangedListener(directExecutor, modeListener)
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             routePreferredCommunicationDevice(audioManager)
@@ -547,14 +618,17 @@ class VoiceConversationController @Inject constructor(
                     }
                 }
                 .build()
+            sessionFocusRequest = focusRequest
             audioManager.requestAudioFocus(focusRequest)
 
             playbackJob = scope.launch(Dispatchers.IO) {
                 runAudioPlaybackLoop(attrs)
             }
-            if (hasRecordAudioPermission()) {
-                captureJob = scope.launch(Dispatchers.IO) {
-                    runMicCaptureAndBargeInLoop()
+            sessionAudioMutex.withLock {
+                if (hasRecordAudioPermission() && !micHeldByAsr.get()) {
+                    captureJob = scope.launch(Dispatchers.IO) {
+                        runMicCaptureAndBargeInLoop()
+                    }
                 }
             }
 
@@ -592,8 +666,11 @@ class VoiceConversationController @Inject constructor(
             isPttStreaming.set(false)
             runCatching { liveAsrSession.cancel() }
             ttsSpeechEngine.stop()
-            runCatching { captureJob?.cancelAndJoin() }
-            captureJob = null
+            sessionAudioMutex.withLock {
+                runCatching { captureJob?.cancelAndJoin() }
+                captureJob = null
+                sessionFocusRequest = null
+            }
             runCatching { playbackQueue.close() }
             runCatching { playbackJob?.cancelAndJoin() }
             playbackJob = null
@@ -773,26 +850,69 @@ class VoiceConversationController @Inject constructor(
         }
     }
 
-    private fun startAsrTurn(
+    private suspend fun <T> withCleanMicForAsr(block: suspend () -> T): T {
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        val hadSessionAudio = sessionAudioMutex.withLock {
+            micHeldByAsr.set(true)
+            val wasActive = _uiState.value.isSessionActive && sessionJob?.isActive == true
+            if (captureJob != null) {
+                runCatching { captureJob?.cancelAndJoin() }
+                captureJob = null
+            }
+            if (wasActive) {
+                runCatching { audioManager.clearCommunicationDevice() }
+                runCatching { audioManager.mode = sessionPreviousAudioMode }
+                sessionFocusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
+            }
+            wasActive
+        }
+        return try {
+            block()
+        } finally {
+            sessionAudioMutex.withLock {
+                micHeldByAsr.set(false)
+                val stillActive = _uiState.value.isSessionActive && sessionJob?.isActive == true
+                if (hadSessionAudio && stillActive &&
+                    audioManager.mode != AudioManager.MODE_IN_CALL &&
+                    audioManager.mode != AudioManager.MODE_RINGTONE
+                ) {
+                    runCatching {
+                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                        routePreferredCommunicationDevice(audioManager)
+                        sessionFocusRequest?.let { audioManager.requestAudioFocus(it) }
+                    }
+                    if (hasRecordAudioPermission() && captureJob == null) {
+                        captureJob = scope.launch(Dispatchers.IO) {
+                            runMicCaptureAndBargeInLoop()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun startAsrTurn(
         wakeDetectedAtElapsedMs: Long = 0L,
         triggerSource: String = "PTT"
     ) {
-        asrJob?.cancel()
+        val prevAsr = asrJob
+        asrJob = null
+        if (prevAsr?.isActive == true) {
+            runCatching { liveAsrSession.cancel() }
+            runCatching { prevAsr.cancelAndJoin() }
+        }
+        val turnId = asrTurnSeq.incrementAndGet()
         asrJob = scope.launch {
-            val settings = settingsRepository.settings.first()
-            _uiState.update {
-                it.copy(
-                    voiceState = VoiceState.LISTENING,
-                    isPushToTalkActive = true,
-                    errorBanner = null,
-                    statusNote = "Listening (${settings.language.bcp47})..."
-                )
-            }
             var readyRecorded = false
-            val outcome = try {
-                micHeldByAsr.set(true)
-                if (captureJob?.isActive == true) {
-                    delay(60L)
+            val outcome = withCleanMicForAsr {
+                val settings = settingsRepository.settings.first()
+                _uiState.update {
+                    it.copy(
+                        voiceState = VoiceState.LISTENING,
+                        isPushToTalkActive = true,
+                        errorBanner = null,
+                        statusNote = "Listening (${settings.language.bcp47})..."
+                    )
                 }
                 liveAsrSession.recognizeSingleTurn(
                     localeBcp47 = settings.language.bcp47,
@@ -827,9 +947,9 @@ class VoiceConversationController @Inject constructor(
                         }
                     }
                 )
-            } finally {
-                micHeldByAsr.set(false)
             }
+            if (asrTurnSeq.get() != turnId) return@launch
+            pttPromotedToTap.set(false)
             _uiState.update { it.copy(isPushToTalkActive = false, inputLevelDbfs = -90f) }
 
             val finalText = outcome.text?.trim().orEmpty()
@@ -1233,9 +1353,7 @@ class VoiceConversationController @Inject constructor(
 
                 if (canListenVoice) {
                     voiceListenJob = scope.launch {
-                        val spoken = try {
-                            micHeldByAsr.set(true)
-                            delay(80L)
+                        val spoken = withCleanMicForAsr {
                             withTimeoutOrNull(8_000L) {
                                 liveAsrSession.recognizeSingleTurn(
                                     localeBcp47 = settings.language.bcp47,
@@ -1243,8 +1361,6 @@ class VoiceConversationController @Inject constructor(
                                     onRmsChangedDb = {}
                                 )
                             }?.text?.trim()
-                        } finally {
-                            micHeldByAsr.set(false)
                         }
 
                         if (!deferred.isCompleted && !spoken.isNullOrBlank()) {
@@ -1845,6 +1961,13 @@ class VoiceConversationController @Inject constructor(
         }
     }
 
+    internal enum class PttReleaseAction {
+        IGNORE_NOT_ACTIVE,
+        PROMOTE_TO_TAP_TO_TALK,
+        FINISH_ASR_TURN,
+        FINISH_LIVE_AUDIO_TURN
+    }
+
     companion object {
         private const val TAG = "VoiceController"
         private const val CAPTURE_SAMPLE_RATE_HZ = 16_000
@@ -1856,6 +1979,7 @@ class VoiceConversationController @Inject constructor(
         private const val AEC_CONVERGENCE_MS = 450L
         private const val IDLE_DISCONNECT_MS = 90_000L
         private const val CONFIRMATION_TIMEOUT_MS = 30_000L
+        internal const val QUICK_TAP_PROMOTE_MS = 450L
         private val STOP_PHRASES = setOf(
             "stop",
             "stop friday",
@@ -1871,6 +1995,20 @@ class VoiceConversationController @Inject constructor(
             "ruko",
             "band karo"
         )
+
+        internal fun decidePttReleaseAction(
+            isPushToTalkActive: Boolean,
+            usedAsr: Boolean,
+            heldDurationMs: Long,
+            hasHeardSpeech: Boolean,
+            explicitTapDone: Boolean
+        ): PttReleaseAction = when {
+            !isPushToTalkActive -> PttReleaseAction.IGNORE_NOT_ACTIVE
+            !usedAsr -> PttReleaseAction.FINISH_LIVE_AUDIO_TURN
+            explicitTapDone -> PttReleaseAction.FINISH_ASR_TURN
+            heldDurationMs < QUICK_TAP_PROMOTE_MS && !hasHeardSpeech -> PttReleaseAction.PROMOTE_TO_TAP_TO_TALK
+            else -> PttReleaseAction.FINISH_ASR_TURN
+        }
 
         fun isStopCommand(phrase: String): Boolean {
             val norm = phrase.trim().lowercase()

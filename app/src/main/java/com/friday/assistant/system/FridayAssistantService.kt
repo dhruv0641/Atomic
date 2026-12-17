@@ -159,7 +159,6 @@ class FridayAssistantService : Service() {
             ACTION_TRIGGER_LISTEN -> {
                 val source = intent.getStringExtra(EXTRA_TRIGGER_SOURCE) ?: "SERVICE"
                 serviceScope.launch {
-                    wakeWordEngine.stop()
                     voiceController.startWakeTriggeredTurn(triggerSource = source)
                 }
             }

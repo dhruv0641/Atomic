@@ -74,16 +74,16 @@ class HomeViewModel @Inject constructor(
 
     fun onPushToTalkStop() {
         viewModelScope.launch {
-            voiceController.stopPushToTalk()
+            voiceController.stopPushToTalk(explicitTapDone = false)
         }
     }
 
     fun onToggleTapToTalk() {
         viewModelScope.launch {
             if (conversationState.value.isPushToTalkActive) {
-                voiceController.stopPushToTalk()
+                voiceController.stopPushToTalk(explicitTapDone = true)
             } else {
-                voiceController.startPushToTalk()
+                voiceController.startPushToTalk(asTapToTalk = true)
             }
         }
     }

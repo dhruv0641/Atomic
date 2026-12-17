@@ -19,7 +19,8 @@
 | **P5** | Encrypted SQLCipher memory & conversation history, PII/credential sanitizer, Private Mode, Memory/History UI | Passed | `d861a18` |
 | **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Passed | `d79e38b` |
 | **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Passed | `7b6f90a` |
-| **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery analysis, signed release APK, README | Passed | Pending final commit |
+| **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery analysis, signed release APK, README | Passed | `eb48ba7` |
+| **Hotfix** | Live ASR partial/segment recovery, `AiAi` -> system fallback, PTT quick-tap promotion, mic handover & `MODE_IN_COMMUNICATION` release | Passed | Pending commit |
 
 ---
 
@@ -136,6 +137,18 @@
 - **Signed Release APK (`v1.0.0`, `versionCode = 1`):**
   - Built `:app:assembleRelease` with AGP 9 R8 optimization (`rules.keep` covering `sherpa-onnx`, `SQLCipher`, and `kotlinx.serialization`) signed via local gitignored `friday-release.jks` + `keystore.properties`.
   - Output: `app/build/outputs/apk/release/app-release.apk` (`50,640,851` bytes), verified with `apksigner verify` (APK Signature Scheme v2 `true`, RSA-4096).
+- **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
+
+### Post-Release Hotfix (ASR, PTT & Mic Handover on OnePlus 12)
+- **Root causes fixed:**
+  1. SODA (`AiAi` and `GoogleTTS`) on Android 17 delivered final speech hypotheses in `onPartialResults` followed by an empty `Bundle` (`bundleSize=0`) in `onResults` — [`LiveAsrSession`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/voice/src/main/java/com/friday/assistant/voice/LiveAsrSession.kt) now tracks partial and segmented results, recovers non-blank transcripts on empty `onResults` or post-speech `ERROR_NO_MATCH`/`ERROR_SPEECH_TIMEOUT`/`ERROR_AUDIO`, drains tail audio before `stopListening()`, and automatically falls back once from `createOnDeviceSpeechRecognizer` to `SpeechRecognizer.createSpeechRecognizer`.
+  2. Quick taps/early releases (`< 450 ms`) on Hold-to-Talk aborted ASR before `AiAi` finished initializing (`~660 ms`) — [`VoiceConversationController`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/voice/src/main/java/com/friday/assistant/voice/VoiceConversationController.kt), [`HomeViewModel`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/ui/home/HomeViewModel.kt), and [`HomeScreen`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/ui/home/HomeScreen.kt) now promote quick taps without speech to Tap-to-Talk (`PttReleaseAction.PROMOTE_TO_TAP_TO_TALK`).
+  3. Active `OPENAI_COMPATIBLE_TEXT` sessions held `MODE_IN_COMMUNICATION`, exclusive focus, and `AudioRecord(VOICE_COMMUNICATION)` + AEC across ASR turns, and [`FridayAssistantService`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayAssistantService.kt) could restart `SherpaWakeWordEngine` during the async `stop() -> LISTENING` window — `VoiceConversationController` now synchronously sets `VoiceState.LISTENING` before stopping wake capture, wraps ASR turns in `withCleanMicForAsr` (releasing capture, AEC, focus, and `MODE_IN_COMMUNICATION` to `MODE_NORMAL` during `SpeechRecognizer`), and guards concurrent turns with `asrTurnSeq`.
+- **Unit tests (`71 passed, 0 failed, 0 skipped` across 27 suites):** Added 5 `:voice` tests ([`LiveAsrSessionPolicyTest`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/voice/src/test/java/com/friday/assistant/voice/LiveAsrSessionPolicyTest.kt)) covering `AsrAttemptPolicy` and `decidePttReleaseAction`.
+- **Instrumented suite on OnePlus 12 (`23 passed, 0 failed` across all 9 test classes in `74.524 s`):**
+  - Added `liveAsrSessionRecoversTranscriptOverPcmPipeOnDeviceAndSystem` (verifying `bundleSize=0` partial recovery for both `onDevice=true` and `onDevice=false`) and `voiceControllerQuickTapPromotesPttAndSuspendsCommunicationModeDuringAsr` in [`Phase2ProvidersVoiceInstrumentedTest`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/androidTest/java/com/friday/assistant/Phase2ProvidersVoiceInstrumentedTest.kt).
+  - Full package run (`am instrument -w com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner`): `23/23` passing (`FridayPersistenceInstrumentedTest` 3, `Phase2ProvidersVoiceInstrumentedTest` 5, `Phase3ToolsAndConfirmationInstrumentedTest` 2, `Phase4WakeSystemInstrumentedTest` 3, `Phase5MemoryPrivateModeInstrumentedTest` 1, `Phase6AutomationAndSocialInstrumentedTest` 3, `Phase7PluginsMcpInstrumentedTest` 1, `Phase8SecurityAndPerfInstrumentedTest` 2, `PhaseSSpikeInstrumentedTest` 3).
+- **Rebuilt Signed Release APK:** `app/build/outputs/apk/release/app-release.apk` (`50,673,619` bytes), verified with `apksigner verify` (APK Signature Scheme v2 `true`, RSA-4096).
 - **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
 
 ---

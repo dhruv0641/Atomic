@@ -3,16 +3,22 @@ package com.friday.assistant.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.annotation.VisibleForTesting
 import com.friday.assistant.core.logging.SafeLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,15 +28,100 @@ data class AsrRecognitionOutcome(
     val errorMessage: String? = null
 )
 
+internal data class AsrAttemptResult(
+    val outcome: AsrRecognitionOutcome,
+    val errorCode: Int? = null,
+    val readyReached: Boolean = false,
+    val sawSpeechStart: Boolean = false,
+    val elapsedSinceStartMs: Long = 0L,
+    val elapsedSinceReadyMs: Long = 0L
+)
+
+internal object AsrAttemptPolicy {
+    fun resolveResultsText(
+        bundleTexts: List<String>?,
+        lastSegmentText: String,
+        lastPartialText: String
+    ): String? {
+        val primary = bundleTexts?.firstOrNull { it.isNotBlank() }?.trim()
+        if (!primary.isNullOrBlank()) return primary
+        val seg = lastSegmentText.trim()
+        if (seg.isNotBlank()) return seg
+        val partial = lastPartialText.trim()
+        return partial.ifBlank { null }
+    }
+
+    fun resolveErrorFallback(
+        errorCode: Int,
+        lastSegmentText: String,
+        lastPartialText: String
+    ): String? {
+        val recoverable = errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
+            errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+            errorCode == SpeechRecognizer.ERROR_AUDIO
+        if (!recoverable) return null
+        return resolveResultsText(null, lastSegmentText, lastPartialText)
+    }
+
+    fun mergeSegmentText(existing: String, segment: String): String {
+        val clean = segment.trim()
+        if (clean.isEmpty()) return existing
+        if (existing.isBlank()) return clean
+        if (clean.startsWith(existing, ignoreCase = true)) return clean
+        if (existing.endsWith(clean, ignoreCase = true)) return existing
+        return "$existing $clean"
+    }
+
+    fun shouldRetryWithSystemRecognizer(
+        usedOnDevice: Boolean,
+        cancelled: Boolean,
+        finishRequested: Boolean,
+        attempt: AsrAttemptResult
+    ): Boolean {
+        if (!usedOnDevice || cancelled) return false
+        if (!attempt.outcome.text.isNullOrBlank()) return false
+        val code = attempt.errorCode ?: return !attempt.readyReached
+        if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return false
+        return when (code) {
+            SpeechRecognizer.ERROR_AUDIO,
+            SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+            SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> true
+            SpeechRecognizer.ERROR_NO_MATCH,
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                !attempt.readyReached ||
+                    attempt.elapsedSinceStartMs < 1500L ||
+                    (!attempt.sawSpeechStart && !finishRequested && attempt.elapsedSinceReadyMs < 2500L)
+            }
+            else -> false
+        }
+    }
+}
+
 @Singleton
 class LiveAsrSession @Inject constructor(
     @ApplicationContext private val context: Context,
     private val asrProbe: OnDeviceAsrProbe
 ) {
+    @Volatile
     private var activeRecognizer: SpeechRecognizer? = null
-    private var activeDeferred: CompletableDeferred<AsrRecognitionOutcome>? = null
+    @Volatile
+    private var activeDeferred: CompletableDeferred<AsrAttemptResult>? = null
+    @Volatile
+    private var activeReadySignal: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var activeLastPartial: String = ""
+
     private var usingOnDevice = false
+    private val turnCancelled = AtomicBoolean(false)
+    private val finishRequested = AtomicBoolean(false)
+    private val sawSpeechStart = AtomicBoolean(false)
+    private val readyAtElapsedMs = AtomicLong(0L)
     private val cachedOnDeviceLocales = ConcurrentHashMap<String, Boolean>()
+
+    fun hasHeardSpeech(): Boolean = sawSpeechStart.get() || activeLastPartial.isNotBlank()
 
     suspend fun prewarmLocale(localeBcp47: String) {
         if (cachedOnDeviceLocales.containsKey(localeBcp47)) return
@@ -46,24 +137,126 @@ class LiveAsrSession @Inject constructor(
         onPartialResult: (String) -> Unit,
         onRmsChangedDb: (Float) -> Unit,
         onReadyForSpeech: () -> Unit = {}
+    ): AsrRecognitionOutcome = recognizeSingleTurnInternal(
+        localeBcp47 = localeBcp47,
+        onPartialResult = onPartialResult,
+        onRmsChangedDb = onRmsChangedDb,
+        onReadyForSpeech = onReadyForSpeech,
+        audioSourcePipe = null,
+        forceSystemRecognizer = false
+    )
+
+    @VisibleForTesting
+    suspend fun recognizeFromPcmPipeForTest(
+        localeBcp47: String,
+        audioSourcePipe: ParcelFileDescriptor,
+        forceSystemRecognizer: Boolean = false,
+        onPartialResult: (String) -> Unit = {},
+        onReadyForSpeech: () -> Unit = {}
+    ): AsrRecognitionOutcome = recognizeSingleTurnInternal(
+        localeBcp47 = localeBcp47,
+        onPartialResult = onPartialResult,
+        onRmsChangedDb = {},
+        onReadyForSpeech = onReadyForSpeech,
+        audioSourcePipe = audioSourcePipe,
+        forceSystemRecognizer = forceSystemRecognizer
+    )
+
+    private suspend fun recognizeSingleTurnInternal(
+        localeBcp47: String,
+        onPartialResult: (String) -> Unit,
+        onRmsChangedDb: (Float) -> Unit,
+        onReadyForSpeech: () -> Unit,
+        audioSourcePipe: ParcelFileDescriptor?,
+        forceSystemRecognizer: Boolean
     ): AsrRecognitionOutcome {
-        val preferOnDevice = cachedOnDeviceLocales[localeBcp47] ?: run {
-            val reports = runCatching { asrProbe.checkLocales(listOf(localeBcp47)) }.getOrNull()
-            val status = reports?.firstOrNull()?.status
-            val installed = status == OnDeviceLocaleSupportStatus.INSTALLED
-            if (status != null) {
-                cachedOnDeviceLocales[localeBcp47] = installed
+        turnCancelled.set(false)
+        finishRequested.set(false)
+
+        val preferOnDevice = if (forceSystemRecognizer) {
+            false
+        } else {
+            cachedOnDeviceLocales[localeBcp47] ?: run {
+                val reports = runCatching { asrProbe.checkLocales(listOf(localeBcp47)) }.getOrNull()
+                val status = reports?.firstOrNull()?.status
+                val installed = status == OnDeviceLocaleSupportStatus.INSTALLED
+                if (status != null) {
+                    cachedOnDeviceLocales[localeBcp47] = installed
+                }
+                installed
             }
-            installed
         }
 
-        val deferred = CompletableDeferred<AsrRecognitionOutcome>()
+        val tryOnDevice = preferOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val firstAttempt = runSingleAttempt(
+            useOnDevice = tryOnDevice,
+            localeBcp47 = localeBcp47,
+            onPartialResult = onPartialResult,
+            onRmsChangedDb = onRmsChangedDb,
+            onReadyForSpeech = onReadyForSpeech,
+            audioSourcePipe = audioSourcePipe
+        )
+
+        val shouldFallback = audioSourcePipe == null && AsrAttemptPolicy.shouldRetryWithSystemRecognizer(
+            usedOnDevice = tryOnDevice,
+            cancelled = turnCancelled.get(),
+            finishRequested = finishRequested.get(),
+            attempt = firstAttempt
+        )
+        if (!shouldFallback) {
+            return firstAttempt.outcome
+        }
+
+        SafeLog.w(
+            TAG,
+            "On-device ASR failed cleanly (code=${firstAttempt.errorCode}, ready=${firstAttempt.readyReached}, " +
+                "elapsed=${firstAttempt.elapsedSinceStartMs}ms); falling back to system SpeechRecognizer"
+        )
+        if (firstAttempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+            firstAttempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+        ) {
+            cachedOnDeviceLocales[localeBcp47] = false
+        }
+        finishRequested.set(false)
+        val fallbackAttempt = runSingleAttempt(
+            useOnDevice = false,
+            localeBcp47 = localeBcp47,
+            onPartialResult = onPartialResult,
+            onRmsChangedDb = onRmsChangedDb,
+            onReadyForSpeech = onReadyForSpeech,
+            audioSourcePipe = null
+        )
+        return if (!fallbackAttempt.outcome.text.isNullOrBlank() || fallbackAttempt.outcome.errorMessage != null) {
+            fallbackAttempt.outcome
+        } else {
+            firstAttempt.outcome
+        }
+    }
+
+    private suspend fun runSingleAttempt(
+        useOnDevice: Boolean,
+        localeBcp47: String,
+        onPartialResult: (String) -> Unit,
+        onRmsChangedDb: (Float) -> Unit,
+        onReadyForSpeech: () -> Unit,
+        audioSourcePipe: ParcelFileDescriptor?
+    ): AsrAttemptResult {
+        val attemptStartMs = SystemClock.elapsedRealtime()
+        val deferred = CompletableDeferred<AsrAttemptResult>()
+        val readySignal = CompletableDeferred<Boolean>()
         activeDeferred = deferred
-        usingOnDevice = preferOnDevice
+        activeReadySignal = readySignal
+        activeLastPartial = ""
+        sawSpeechStart.set(false)
+        readyAtElapsedMs.set(0L)
+        usingOnDevice = useOnDevice
+
+        var lastPartialText = ""
+        var lastSegmentText = ""
 
         withContext(Dispatchers.Main) {
             runCatching { activeRecognizer?.destroy() }
-            val recognizer = if (preferOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+            val recognizer = if (useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             } else {
                 usingOnDevice = false
@@ -73,50 +266,143 @@ class LiveAsrSession @Inject constructor(
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    SafeLog.d(TAG, "ASR ready (onDevice=$usingOnDevice, locale=$localeBcp47)")
+                    val now = SystemClock.elapsedRealtime()
+                    readyAtElapsedMs.set(now)
+                    if (!readySignal.isCompleted) readySignal.complete(true)
+                    SafeLog.d(
+                        TAG,
+                        "ASR ready (onDevice=$usingOnDevice, locale=$localeBcp47, startupMs=${now - attemptStartMs})"
+                    )
                     onReadyForSpeech()
                 }
 
-                override fun onBeginningOfSpeech() {}
+                override fun onBeginningOfSpeech() {
+                    sawSpeechStart.set(true)
+                    SafeLog.d(TAG, "ASR beginning of speech (onDevice=$usingOnDevice)")
+                }
 
                 override fun onRmsChanged(rmsdB: Float) {
                     onRmsChangedDb(rmsdB)
                 }
 
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+
+                override fun onEndOfSpeech() {
+                    SafeLog.d(
+                        TAG,
+                        "ASR end of speech (onDevice=$usingOnDevice, hasPartial=${lastPartialText.isNotBlank()})"
+                    )
+                }
 
                 override fun onPartialResults(partialResults: Bundle?) {
                     val text = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
+                        ?.firstOrNull { it.isNotBlank() }
+                        ?.trim()
                         .orEmpty()
-                    if (text.isNotBlank()) onPartialResult(text)
+                    if (text.isNotBlank()) {
+                        lastPartialText = text
+                        activeLastPartial = text
+                        onPartialResult(text)
+                    }
+                }
+
+                override fun onSegmentResults(segmentResults: Bundle) {
+                    val text = segmentResults
+                        .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull { it.isNotBlank() }
+                        ?.trim()
+                        .orEmpty()
+                    if (text.isNotBlank()) {
+                        lastSegmentText = AsrAttemptPolicy.mergeSegmentText(lastSegmentText, text)
+                        activeLastPartial = lastSegmentText
+                        onPartialResult(lastSegmentText)
+                    }
+                }
+
+                override fun onEndOfSegmentedSession() {
+                    val resolved = AsrAttemptPolicy.resolveResultsText(null, lastSegmentText, lastPartialText)
+                    SafeLog.d(
+                        TAG,
+                        "ASR segmented session ended (onDevice=$usingOnDevice, recoveredLen=${resolved?.length ?: 0})"
+                    )
+                    if (!readySignal.isCompleted) readySignal.complete(false)
+                    if (!deferred.isCompleted) {
+                        val now = SystemClock.elapsedRealtime()
+                        val readyAt = readyAtElapsedMs.get()
+                        deferred.complete(
+                            AsrAttemptResult(
+                                outcome = AsrRecognitionOutcome(
+                                    text = resolved,
+                                    usedOnDevice = usingOnDevice,
+                                    errorMessage = if (resolved == null) "Didn't catch any speech" else null
+                                ),
+                                readyReached = readyAt > 0L,
+                                sawSpeechStart = sawSpeechStart.get(),
+                                elapsedSinceStartMs = now - attemptStartMs,
+                                elapsedSinceReadyMs = if (readyAt > 0L) now - readyAt else 0L
+                            )
+                        )
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    val text = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.trim()
+                    val bundleList = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    val resolved = AsrAttemptPolicy.resolveResultsText(bundleList, lastSegmentText, lastPartialText)
+                    SafeLog.d(
+                        TAG,
+                        "ASR onResults (onDevice=$usingOnDevice, bundleSize=${bundleList?.size ?: 0}, " +
+                            "resolvedLen=${resolved?.length ?: 0}, usedPartialFallback=${bundleList.isNullOrEmpty() && resolved != null})"
+                    )
+                    if (!readySignal.isCompleted) readySignal.complete(false)
                     if (!deferred.isCompleted) {
+                        val now = SystemClock.elapsedRealtime()
+                        val readyAt = readyAtElapsedMs.get()
                         deferred.complete(
-                            AsrRecognitionOutcome(
-                                text = text,
-                                usedOnDevice = usingOnDevice
+                            AsrAttemptResult(
+                                outcome = AsrRecognitionOutcome(
+                                    text = resolved,
+                                    usedOnDevice = usingOnDevice,
+                                    errorMessage = if (resolved == null) "Didn't catch any speech" else null
+                                ),
+                                readyReached = readyAt > 0L,
+                                sawSpeechStart = sawSpeechStart.get(),
+                                elapsedSinceStartMs = now - attemptStartMs,
+                                elapsedSinceReadyMs = if (readyAt > 0L) now - readyAt else 0L
                             )
                         )
                     }
                 }
 
                 override fun onError(error: Int) {
-                    val message = mapSpeechError(error)
+                    val now = SystemClock.elapsedRealtime()
+                    val readyAt = readyAtElapsedMs.get()
+                    val fallbackText = AsrAttemptPolicy.resolveErrorFallback(
+                        errorCode = error,
+                        lastSegmentText = lastSegmentText,
+                        lastPartialText = lastPartialText
+                    )
+                    val message = if (fallbackText != null) null else mapSpeechError(error)
+                    SafeLog.w(
+                        TAG,
+                        "ASR onError (onDevice=$usingOnDevice, code=$error, msg=$message, " +
+                            "ready=${readyAt > 0L}, sawSpeech=${sawSpeechStart.get()}, " +
+                            "elapsedMs=${now - attemptStartMs}, fallbackLen=${fallbackText?.length ?: 0})"
+                    )
+                    if (!readySignal.isCompleted) readySignal.complete(false)
                     if (!deferred.isCompleted) {
                         deferred.complete(
-                            AsrRecognitionOutcome(
-                                text = null,
-                                usedOnDevice = usingOnDevice,
-                                errorMessage = message
+                            AsrAttemptResult(
+                                outcome = AsrRecognitionOutcome(
+                                    text = fallbackText,
+                                    usedOnDevice = usingOnDevice,
+                                    errorMessage = message
+                                ),
+                                errorCode = error,
+                                readyReached = readyAt > 0L,
+                                sawSpeechStart = sawSpeechStart.get(),
+                                elapsedSinceStartMs = now - attemptStartMs,
+                                elapsedSinceReadyMs = if (readyAt > 0L) now - readyAt else 0L
                             )
                         )
                     }
@@ -131,9 +417,19 @@ class LiveAsrSession @Inject constructor(
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeBcp47)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 if (usingOnDevice) {
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+                if (audioSourcePipe != null) {
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audioSourcePipe)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16_000)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    putExtra(
+                        RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT
+                    )
                 }
             }
             recognizer.startListening(intent)
@@ -141,36 +437,88 @@ class LiveAsrSession @Inject constructor(
 
         return try {
             withTimeoutOrNull(30_000L) { deferred.await() }
-                ?: AsrRecognitionOutcome(
-                    text = null,
-                    usedOnDevice = usingOnDevice,
-                    errorMessage = "Speech recognition timed out."
-                )
+                ?: run {
+                    val now = SystemClock.elapsedRealtime()
+                    val readyAt = readyAtElapsedMs.get()
+                    val fallback = AsrAttemptPolicy.resolveResultsText(null, lastSegmentText, lastPartialText)
+                    AsrAttemptResult(
+                        outcome = AsrRecognitionOutcome(
+                            text = fallback,
+                            usedOnDevice = usingOnDevice,
+                            errorMessage = if (fallback == null) "Speech recognition timed out." else null
+                        ),
+                        errorCode = SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        readyReached = readyAt > 0L,
+                        sawSpeechStart = sawSpeechStart.get(),
+                        elapsedSinceStartMs = now - attemptStartMs,
+                        elapsedSinceReadyMs = if (readyAt > 0L) now - readyAt else 0L
+                    )
+                }
         } finally {
+            if (!readySignal.isCompleted) readySignal.complete(false)
             withContext(Dispatchers.Main) {
                 runCatching { activeRecognizer?.destroy() }
                 activeRecognizer = null
                 activeDeferred = null
+                activeReadySignal = null
             }
         }
     }
 
     suspend fun finishListening() {
+        finishRequested.set(true)
+        val deferred = activeDeferred
+        if (deferred == null || deferred.isCompleted) return
+
+        val readySignal = activeReadySignal
+        if (readySignal != null && !readySignal.isCompleted) {
+            withTimeoutOrNull(1_800L) { readySignal.await() }
+        }
+        if (deferred.isCompleted || turnCancelled.get()) return
+
+        val readyAt = readyAtElapsedMs.get()
+        if (readyAt > 0L) {
+            val sinceReady = SystemClock.elapsedRealtime() - readyAt
+            val minActiveMs = if (hasHeardSpeech()) 250L else 400L
+            val tailWaitMs = if (hasHeardSpeech()) {
+                250L
+            } else {
+                (minActiveMs - sinceReady).coerceAtLeast(150L)
+            }
+            delay(tailWaitMs)
+        }
+        if (deferred.isCompleted || turnCancelled.get()) return
+
         withContext(Dispatchers.Main) {
+            SafeLog.d(TAG, "ASR stopListening() (hasHeardSpeech=${hasHeardSpeech()})")
             runCatching { activeRecognizer?.stopListening() }
         }
     }
 
     suspend fun cancel() {
+        turnCancelled.set(true)
+        activeReadySignal?.let { ready ->
+            if (!ready.isCompleted) ready.complete(false)
+        }
         activeDeferred?.let { def ->
             if (!def.isCompleted) {
-                def.complete(AsrRecognitionOutcome(text = null, usedOnDevice = usingOnDevice, errorMessage = null))
+                def.complete(
+                    AsrAttemptResult(
+                        outcome = AsrRecognitionOutcome(
+                            text = null,
+                            usedOnDevice = usingOnDevice,
+                            errorMessage = null
+                        )
+                    )
+                )
             }
         }
         withContext(Dispatchers.Main) {
             runCatching { activeRecognizer?.cancel() }
             runCatching { activeRecognizer?.destroy() }
             activeRecognizer = null
+            activeDeferred = null
+            activeReadySignal = null
         }
     }
 
