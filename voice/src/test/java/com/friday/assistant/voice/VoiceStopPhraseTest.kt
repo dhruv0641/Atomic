@@ -18,7 +18,12 @@ class VoiceStopPhraseTest {
             "stop listening",
             "stop talking",
             "ruko",
-            "band karo"
+            "band karo",
+            "end conversation",
+            "End the conversation!",
+            "stop conversation",
+            "goodbye",
+            "bye Friday"
         )
         positives.forEach { phrase ->
             assertTrue("Expected '$phrase' to be recognized as stop", VoiceConversationController.isStopCommand(phrase))

@@ -63,12 +63,14 @@ class HomeViewModel @Inject constructor(
     fun onWakeOrTriggerListen(source: String) {
         viewModelScope.launch {
             voiceController.startWakeTriggeredTurn(triggerSource = source)
+            FridayAssistantService.startOrSync(context)
         }
     }
 
     fun onPushToTalkStart() {
         viewModelScope.launch {
             voiceController.startPushToTalk()
+            FridayAssistantService.startOrSync(context)
         }
     }
 
@@ -84,6 +86,7 @@ class HomeViewModel @Inject constructor(
                 voiceController.stopPushToTalk(explicitTapDone = true)
             } else {
                 voiceController.startPushToTalk(asTapToTalk = true)
+                FridayAssistantService.startOrSync(context)
             }
         }
     }

@@ -26,6 +26,8 @@ import com.friday.assistant.voice.VoiceState
 import com.friday.assistant.wake.PcmAudioMath
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -186,6 +188,144 @@ class Phase4WakeSystemInstrumentedTest {
             } finally {
                 voiceController.interrupt()
                 settingsRepo.update { originalSettings }
+                FridayAssistantService.stopService(context)
+            }
+        }
+    }
+
+    @Test
+    fun wakeCaptureContinuesWhenActivityIsBackgrounded() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ep = entryPoint()
+        val settingsRepo = ep.settingsRepository()
+        val original = settingsRepo.settings.first()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                settingsRepo.update { it.copy(wakeWordEnabled = true, batteryMode = BatteryMode.LOW_LATENCY) }
+                FridayAssistantService.startOrSync(context)
+                withTimeout(20_000L) {
+                    while (ep.wakeWordEngine().diagnostics.value.framesProcessed < 20L) delay(50)
+                }
+                scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+                val before = ep.wakeWordEngine().diagnostics.value.framesProcessed
+                delay(3_000L)
+                val after = ep.wakeWordEngine().diagnostics.value
+                assertTrue("Wake frames must advance while app is backgrounded", after.framesProcessed > before + 20)
+                assertTrue("Capture must remain active", after.isCapturing)
+                assertFalse("Background capture must not be silenced", after.isClientSilenced)
+                assertTrue(ep.wakeRuntimeRegistry().state.value.isServiceRunning)
+                assertTrue(ep.wakeRuntimeRegistry().state.value.isWakeListening)
+
+                val modelLoads = after.modelLoadCount
+                repeat(3) { turn ->
+                    ep.voiceController().startWakeTriggeredTurn(triggerSource = "REPEAT_$turn")
+                    assertTrue(ep.voiceController().uiState.value.isPushToTalkActive)
+                    ep.voiceController().interrupt()
+                    ep.voiceController().sendTextPrompt("turn off the flashlight")
+                    val rearmStartedAt = android.os.SystemClock.elapsedRealtime()
+                    withTimeout(6_000L) {
+                        while (ep.voiceController().uiState.value.voiceState != VoiceState.IDLE ||
+                            !ep.wakeWordEngine().diagnostics.value.isCapturing ||
+                            ep.wakeWordEngine().diagnostics.value.framesProcessed < 10L
+                        ) delay(25)
+                    }
+                    val rearmMs = android.os.SystemClock.elapsedRealtime() - rearmStartedAt
+                    android.util.Log.i("WakeRepeatTest", "turn=$turn rearmMs=$rearmMs")
+                    assertEquals("Repeated commands must reuse the wake model",
+                        modelLoads, ep.wakeWordEngine().diagnostics.value.modelLoadCount)
+                    assertFalse(ep.wakeWordEngine().diagnostics.value.isClientSilenced)
+                }
+
+                // Simulate unexpected capture termination while policy still requests listening.
+                ep.wakeWordEngine().stop()
+                withTimeout(6_000L) {
+                    while (!ep.wakeWordEngine().diagnostics.value.isCapturing ||
+                        ep.wakeWordEngine().diagnostics.value.framesProcessed < 10L
+                    ) delay(25)
+                }
+                assertEquals(modelLoads, ep.wakeWordEngine().diagnostics.value.modelLoadCount)
+            } finally {
+                settingsRepo.update { original }
+                FridayAssistantService.stopService(context)
+            }
+        }
+    }
+
+    @Test
+    fun atomicStandbyYieldsMicrophoneToConversationAndRestartsAfterEnd() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ep = entryPoint()
+        val controller = ep.voiceController()
+        val original = ep.settingsRepository().settings.first()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            try {
+                ep.settingsRepository().update {
+                    it.copy(wakeWordEnabled = true, wakePhrase = "Atomic", batteryMode = BatteryMode.LOW_LATENCY)
+                }
+                FridayAssistantService.startOrSync(context)
+                withTimeout(10_000L) {
+                    while (!ep.wakeRuntimeRegistry().state.value.isWakeListening ||
+                        !ep.liveAsrSession().isRecognizing) delay(25)
+                }
+                controller.startWakeTriggeredTurn(triggerSource = "ATOMIC_HANDOVER_TEST")
+                withTimeout(6_000L) {
+                    controller.uiState.first { it.lastWakeToListeningMs != null }
+                }
+                assertTrue(controller.uiState.value.isConversationActive)
+                controller.sendTextPrompt("end conversation")
+                withTimeout(6_000L) {
+                    while (controller.uiState.value.isConversationActive ||
+                        !ep.wakeRuntimeRegistry().state.value.isWakeListening ||
+                        !ep.liveAsrSession().isRecognizing) delay(25)
+                }
+                assertFalse(controller.uiState.value.isPushToTalkActive)
+                assertEquals(VoiceState.IDLE, controller.uiState.value.voiceState)
+            } finally {
+                controller.interrupt()
+                ep.settingsRepository().update { original }
+                FridayAssistantService.stopService(context)
+            }
+        }
+    }
+
+    @Test
+    fun conversationKeepsListeningAcrossSilentTurnsUntilExplicitEnd() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ep = entryPoint()
+        val controller = ep.voiceController()
+        val original = ep.settingsRepository().settings.first()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            try {
+                ep.settingsRepository().update {
+                    it.copy(wakeWordEnabled = true, batteryMode = BatteryMode.LOW_LATENCY)
+                }
+                FridayAssistantService.startOrSync(context)
+                controller.startWakeTriggeredTurn(triggerSource = "CONTINUOUS_TEST")
+                withTimeout(10_000L) {
+                    controller.uiState.first { it.lastWakeToListeningMs != null }
+                }
+                assertTrue(controller.uiState.value.isConversationActive)
+                repeat(2) {
+                    val returnedIdle = async(start = CoroutineStart.UNDISPATCHED) {
+                        controller.uiState.first { it.voiceState == VoiceState.IDLE }
+                    }
+                    controller.stopPushToTalk(explicitTapDone = false)
+                    withTimeout(6_000L) { returnedIdle.await() }
+                    withTimeout(6_000L) {
+                        controller.uiState.first { it.voiceState == VoiceState.LISTENING && it.isPushToTalkActive }
+                    }
+                    assertTrue("Silence must not end the conversation", controller.uiState.value.isConversationActive)
+                    assertFalse("Wake detector must remain paused during the conversation",
+                        ep.wakeWordEngine().diagnostics.value.isCapturing)
+                }
+                controller.sendTextPrompt("end conversation")
+                delay(700L)
+                assertFalse(controller.uiState.value.isConversationActive)
+                assertFalse(controller.uiState.value.isPushToTalkActive)
+                assertEquals(VoiceState.IDLE, controller.uiState.value.voiceState)
+            } finally {
+                controller.interrupt()
+                ep.settingsRepository().update { original }
                 FridayAssistantService.stopService(context)
             }
         }

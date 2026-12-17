@@ -314,7 +314,7 @@ fun SettingsScreen(
 
                 HorizontalDivider()
                 RuleSwitchRow(
-                    label = "Enable 'Hey Friday' Wake Word",
+                    label = "Enable Wake Word",
                     checked = uiState.settings.wakeWordEnabled,
                     onCheckedChange = viewModel::setWakeWordEnabled
                 )
@@ -331,17 +331,17 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = wakePhraseInput,
                     onValueChange = { wakePhraseInput = it },
-                    label = { Text("Wake Label (offline model spots 'Hey Friday')") },
+                    label = { Text("Wake phrase: Atomic or Hey Friday") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text(
-                    text = "On-device sherpa-onnx KWS model detects 'Hey Friday' phonemes cleanly with 0 network calls.",
+                    text = "Choose Atomic or Hey Friday. Say the selected phrase to begin. Listening works offline.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Wake Sensitivity: ${(wakeSensitivityInput * 100).toInt()}%",
+                    text = "Hey Friday sensitivity: ${(wakeSensitivityInput * 100).toInt()}% (Atomic uses automatic input gain)",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
@@ -352,7 +352,11 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         viewModel.updateAssistantProfile(assistantNameInput, personalityInput)
-                        viewModel.updateWakeSettings(wakePhraseInput, wakeSensitivityInput)
+                        viewModel.updateWakeSettings(
+                                if (assistantNameInput.trim().equals("Atomic", ignoreCase = true) &&
+                                    wakePhraseInput.trim().equals("Hey Friday", ignoreCase = true)) "Atomic" else wakePhraseInput,
+                                wakeSensitivityInput
+                            )
                     }
                 ) {
                     Text("Save Assistant Profile")

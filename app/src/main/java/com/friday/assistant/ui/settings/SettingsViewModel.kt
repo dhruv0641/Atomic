@@ -18,6 +18,7 @@ import com.friday.assistant.providers.ProviderConnectionTester
 import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BackupExporter
 import com.friday.assistant.settings.BatteryMode
+import com.friday.assistant.wake.WakeKeywords
 import com.friday.assistant.settings.ConfirmationRules
 import com.friday.assistant.settings.FridaySettings
 import com.friday.assistant.settings.LanguageOption
@@ -387,6 +388,10 @@ class SettingsViewModel @Inject constructor(
 
     fun updateWakeSettings(phrase: String, sensitivity: Float) {
         viewModelScope.launch {
+            if (!WakeKeywords.supports(phrase.ifBlank { "Hey Friday" })) {
+                statusBannerFlow.value = "Supported wake phrases: Atomic, Hey Atomic, Friday, Hey Friday."
+                return@launch
+            }
             settingsRepository.update {
                 it.copy(
                     wakePhrase = phrase.trim().ifBlank { "Hey Friday" },

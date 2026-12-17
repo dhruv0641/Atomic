@@ -273,13 +273,18 @@ fun HomeScreen(
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             val wakeChipLabel = when {
+                conversationState.isConversationActive -> "Conversation: Active"
                 wakeState.isWakeListening -> "Wake: Active"
                 uiState.settings.wakeWordEnabled && wakeState.isServiceRunning -> "Wake: Paused"
                 uiState.settings.wakeWordEnabled -> "Wake: Starting"
                 else -> "Wake: Off"
             }
             Surface(
-                onClick = onToggleWakeWord,
+                onClick = {
+                    if (conversationState.isConversationActive) onInterrupt()
+                    else if (!uiState.settings.wakeWordEnabled) onToggleWakeWord()
+                    else onToggleTapToTalk()
+                },
                 color = wakeChipColor.copy(alpha = 0.14f),
                 shape = MaterialTheme.shapes.large
             ) {
@@ -583,13 +588,13 @@ fun HomeScreen(
                     Text(if (conversationState.isPushToTalkActive) "Done" else "Tap Mic")
                 }
 
-                if (conversationState.voiceState == VoiceState.SPEAKING) {
+                if (conversationState.isConversationActive || conversationState.voiceState == VoiceState.SPEAKING) {
                     Button(
                         onClick = onInterrupt,
                         colors = ButtonDefaults.buttonColors(containerColor = FridayAmber),
                         modifier = Modifier.height(48.dp)
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = "Interrupt", tint = Color.Black)
+                        Icon(Icons.Rounded.Stop, contentDescription = if (conversationState.isConversationActive) "End conversation" else "Interrupt", tint = Color.Black)
                     }
                 } else if (conversationState.isSessionActive) {
                     OutlinedButton(

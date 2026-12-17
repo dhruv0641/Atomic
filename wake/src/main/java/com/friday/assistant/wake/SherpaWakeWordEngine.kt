@@ -2,14 +2,17 @@ package com.friday.assistant.wake
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import com.friday.assistant.core.logging.SafeLog
+import com.friday.assistant.core.audio.SpeechInputGain
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -56,7 +59,8 @@ data class WakeCaptureDiagnostics(
     val keywordsThreshold: Float = 0.25f,
     val numThreads: Int = 1,
     val modelProfile: WakeModelProfile = WakeModelProfile.ZH_EN_PHONEME,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val modelLoadCount: Int = 0
 )
 
 object PcmAudioMath {
@@ -110,7 +114,13 @@ class SherpaWakeWordEngine @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lifecycleMutex = Mutex()
+    @Volatile
     private var captureJob: Job? = null
+    private var cachedSpotter: KeywordSpotter? = null
+    private var cachedThreshold: Float? = null
+    private var cachedThreads: Int? = null
+    private var modelLoads = 0
+    private var activeKeywords: String? = null
 
     private val _detections = MutableSharedFlow<WakeDetectionEvent>(extraBufferCapacity = 16)
     override val detections: Flow<WakeDetectionEvent> = _detections.asSharedFlow()
@@ -120,18 +130,22 @@ class SherpaWakeWordEngine @Inject constructor(
 
     override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) {
         lifecycleMutex.withLock {
-            if (captureJob?.isActive == true) {
-                return
-            }
             val threads = numThreads.coerceIn(1, 2)
             val threshold = PcmAudioMath.sensitivityToThreshold(sensitivity)
+            val keywords = WakeKeywords.phonemes(keyword)
+            if (captureJob?.isActive == true && activeKeywords == keywords &&
+                _diagnostics.value.keywordsThreshold == threshold && _diagnostics.value.numThreads == threads
+            ) return
+            captureJob?.cancelAndJoin()
+            activeKeywords = keywords
             _diagnostics.value = WakeCaptureDiagnostics(
                 isCapturing = true,
                 keywordsThreshold = threshold,
-                numThreads = threads
+                numThreads = threads,
+                modelLoadCount = modelLoads
             )
             captureJob = scope.launch {
-                runCaptureLoop(threshold, threads)
+                runCaptureLoop(threshold, threads, keywords)
             }
         }
     }
@@ -145,6 +159,11 @@ class SherpaWakeWordEngine @Inject constructor(
             }
             _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
         }
+    }
+
+    // Service destruction cannot launch cleanup in a scope it immediately cancels.
+    fun cancelCapture() {
+        captureJob?.cancel()
     }
 
     fun createSpotter(
@@ -178,22 +197,26 @@ class SherpaWakeWordEngine @Inject constructor(
     suspend fun evaluatePcm16kHz(
         samples: FloatArray,
         keywordsThreshold: Float = 0.25f,
-        keywordsScore: Float = 1.5f
+        keywordsScore: Float = 1.5f,
+        keyword: String = "Hey Friday"
     ): List<WakeDetectionEvent> = withContext(Dispatchers.Default) {
         val spotter = createSpotter(keywordsThreshold, keywordsScore)
-        val stream = spotter.createStream()
+        val stream = spotter.createStream(keywords = WakeKeywords.phonemes(keyword))
+        val inputGain = SpeechInputGain()
         val found = mutableListOf<WakeDetectionEvent>()
         try {
             val chunkSize = 1600 // 100 ms at 16 kHz
             var offset = 0
             while (offset < samples.size) {
                 val end = (offset + chunkSize).coerceAtMost(samples.size)
-                stream.acceptWaveform(samples.copyOfRange(offset, end), SAMPLE_RATE)
+                val chunk = samples.copyOfRange(offset, end)
+                inputGain.apply(chunk)
+                stream.acceptWaveform(chunk, SAMPLE_RATE)
                 while (spotter.isReady(stream)) {
                     spotter.decode(stream)
                     val res = spotter.getResult(stream)
                     if (res.keyword.isNotBlank()) {
-                        found += WakeDetectionEvent(
+                        if (WakeKeywords.accepts(keyword, res.keyword)) found += WakeDetectionEvent(
                             keyword = res.keyword.trim(),
                             confidence = 1.0f,
                             detectedAtElapsedMs = SystemClock.elapsedRealtime()
@@ -210,7 +233,7 @@ class SherpaWakeWordEngine @Inject constructor(
                 spotter.decode(stream)
                 val res = spotter.getResult(stream)
                 if (res.keyword.isNotBlank()) {
-                    found += WakeDetectionEvent(
+                    if (WakeKeywords.accepts(keyword, res.keyword)) found += WakeDetectionEvent(
                         keyword = res.keyword.trim(),
                         confidence = 1.0f,
                         detectedAtElapsedMs = SystemClock.elapsedRealtime()
@@ -226,16 +249,37 @@ class SherpaWakeWordEngine @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun runCaptureLoop(keywordsThreshold: Float, numThreads: Int) {
+    private suspend fun runCaptureLoop(keywordsThreshold: Float, numThreads: Int, keywords: String) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var spotter: KeywordSpotter? = null
         var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
         var audioRecord: AudioRecord? = null
         var recordingCallback: AudioManager.AudioRecordingCallback? = null
+        var captureWakeLock: PowerManager.WakeLock? = null
 
         try {
-            spotter = createSpotter(keywordsThreshold = keywordsThreshold, numThreads = numThreads)
-            stream = spotter.createStream()
+            captureWakeLock = context.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Friday:WakeCapture")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire(10 * 60_000L)
+                }
+            var renewWakeLockAt = SystemClock.elapsedRealtime() + 5 * 60_000L
+            // Retain model weights between commands; each turn gets a fresh decoder stream.
+            if (cachedThreshold != keywordsThreshold || cachedThreads != numThreads) {
+                cachedSpotter?.release()
+                cachedSpotter = null
+            }
+            spotter = cachedSpotter ?: createSpotter(
+                keywordsThreshold = keywordsThreshold, numThreads = numThreads
+            ).also {
+                cachedSpotter = it
+                cachedThreshold = keywordsThreshold
+                cachedThreads = numThreads
+                modelLoads++
+            }
+            _diagnostics.value = _diagnostics.value.copy(modelLoadCount = modelLoads)
+            stream = spotter.createStream(keywords = keywords)
 
             val minBufBytes = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
@@ -253,8 +297,13 @@ class SherpaWakeWordEngine @Inject constructor(
                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .build()
 
+            val audioManager = context.getSystemService(AudioManager::class.java)
+            val bluetoothInput = audioManager.mode == AudioManager.MODE_IN_COMMUNICATION &&
+                audioManager.availableCommunicationDevices.any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
             audioRecord = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioSource(if (bluetoothInput) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(format)
                 .setBufferSizeInBytes(bufferSizeBytes)
                 .build()
@@ -299,10 +348,16 @@ class SherpaWakeWordEngine @Inject constructor(
 
             val pcmBuffer = ShortArray(CHUNK_SAMPLES)
             val decodeTimingsUs = ArrayDeque<Long>(TIMING_WINDOW)
+            val inputGain = SpeechInputGain()
+            val detectionLabel = if (keywords.contains("@Atomic")) "Atomic" else "Hey_Friday"
             var framesProcessed = 0L
             var lastDetectMs = 0L
 
             while (currentCoroutineContext().isActive) {
+                if (SystemClock.elapsedRealtime() >= renewWakeLockAt) {
+                    captureWakeLock.acquire(10 * 60_000L)
+                    renewWakeLockAt = SystemClock.elapsedRealtime() + 5 * 60_000L
+                }
                 val read = audioRecord.read(pcmBuffer, 0, pcmBuffer.size, AudioRecord.READ_BLOCKING)
                 if (read < 0) {
                     SafeLog.w(TAG, "AudioRecord.read returned error=$read")
@@ -315,13 +370,14 @@ class SherpaWakeWordEngine @Inject constructor(
                 val floats = PcmAudioMath.pcm16ToFloat(pcmBuffer, read)
                 val rms = PcmAudioMath.computeRmsDbfs(pcmBuffer, read)
 
+                inputGain.apply(floats)
                 stream.acceptWaveform(floats, SAMPLE_RATE)
                 while (spotter.isReady(stream)) {
                     spotter.decode(stream)
                     val res = spotter.getResult(stream)
                     if (res.keyword.isNotBlank()) {
                         val now = SystemClock.elapsedRealtime()
-                        if (now - lastDetectMs > COOLDOWN_MS) {
+                        if (res.keyword == detectionLabel && now - lastDetectMs > COOLDOWN_MS) {
                             lastDetectMs = now
                             SafeLog.i(TAG, "Wake detected: ${res.keyword}")
                             _detections.tryEmit(
@@ -370,7 +426,8 @@ class SherpaWakeWordEngine @Inject constructor(
             }
             runCatching { audioRecord?.release() }
             runCatching { stream?.release() }
-            runCatching { spotter?.release() }
+            // Model stays warm for the next turn; the stream and microphone are per capture.
+            runCatching { if (captureWakeLock?.isHeld == true) captureWakeLock.release() }
             _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
         }
     }

@@ -103,7 +103,7 @@ class LiveAsrSessionPolicyTest {
             )
         )
 
-        assertTrue(
+        assertFalse(
             AsrAttemptPolicy.shouldRetryWithSystemRecognizer(
                 usedOnDevice = true,
                 cancelled = false,

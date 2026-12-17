@@ -56,6 +56,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,6 +108,7 @@ data class PendingConfirmationUi(
 data class ConversationUiState(
     val voiceState: VoiceState = VoiceState.IDLE,
     val isSessionActive: Boolean = false,
+    val isConversationActive: Boolean = false,
     val isPushToTalkActive: Boolean = false,
     val activeProviderName: String? = null,
     val activeProviderModel: String? = null,
@@ -192,6 +194,8 @@ class VoiceConversationController @Inject constructor(
     private var captureJob: Job? = null
     private var playbackJob: Job? = null
     private var asrJob: Job? = null
+    private val conversationActive = AtomicBoolean(false)
+    private var conversationListenJob: Job? = null
     private var idleDisconnectJob: Job? = null
 
     private var playbackQueue = Channel<ByteArray>(Channel.UNLIMITED)
@@ -218,10 +222,46 @@ class VoiceConversationController @Inject constructor(
     private val endOfSpeechElapsedMs = AtomicLong(0L)
     private val firstResponseRecorded = AtomicBoolean(false)
     private val ttsBuffer = StringBuilder()
+    private var receivedTtsDelta = false
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+
+    private fun keepConversationListening() {
+        if (!conversationActive.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isConversationActive = true) }
+        conversationListenJob = scope.launch {
+            while (isActive && conversationActive.get()) {
+                delay(200L)
+                val state = _uiState.value
+                if (state.voiceState == VoiceState.IDLE && !state.isPushToTalkActive &&
+                    state.pendingConfirmation == null && asrJob?.isActive != true &&
+                    !ttsSpeechEngine.isSpeaking.value
+                ) {
+                    if (!hasRecordAudioPermission()) {
+                        stopConversationListening()
+                        break
+                    }
+                    val audioMode = context.getSystemService(AudioManager::class.java).mode
+                    if (audioMode == AudioManager.MODE_IN_CALL || audioMode == AudioManager.MODE_RINGTONE) continue
+                    // The session remains open through silence and between replies.
+                    pttUsingAsr.set(true)
+                    pttPromotedToTap.set(true)
+                    ignoreCurrentTurnAudio.set(false)
+                    cancelIdleTimer()
+                    startAsrTurn(triggerSource = "CONVERSATION")
+                }
+            }
+        }
+    }
+
+    private fun stopConversationListening() {
+        conversationActive.set(false)
+        conversationListenJob?.cancel()
+        conversationListenJob = null
+        _uiState.update { it.copy(isConversationActive = false) }
+    }
 
     suspend fun startPushToTalk(asTapToTalk: Boolean = false) {
         if (!hasRecordAudioPermission()) {
@@ -284,6 +324,17 @@ class VoiceConversationController @Inject constructor(
             }
             runCatching { wakeWordEngine.stop() }
         }
+        if (asTapToTalk) keepConversationListening()
+    }
+
+    suspend fun startConversationFromWakeText(text: String) {
+        if (text.isBlank()) {
+            startWakeTriggeredTurn(triggerSource = "ATOMIC_WAKE")
+        } else {
+            _uiState.update { it.copy(voiceState = VoiceState.THINKING, isPushToTalkActive = false) }
+            keepConversationListening()
+            sendTextPrompt(text)
+        }
     }
 
     suspend fun startWakeTriggeredTurn(
@@ -323,9 +374,14 @@ class VoiceConversationController @Inject constructor(
         }
         runCatching { wakeWordEngine.stop() }
         startAsrTurn(wakeDetectedAtElapsedMs = detectedAtElapsedMs, triggerSource = triggerSource)
+        keepConversationListening()
     }
 
     suspend fun stopPushToTalk(explicitTapDone: Boolean = false) {
+        if (explicitTapDone && conversationActive.get()) {
+            interrupt()
+            return
+        }
         val state = _uiState.value
         val usedAsr = pttUsingAsr.get()
         val heldDurationMs = if (pttPromotedToTap.get()) {
@@ -459,6 +515,7 @@ class VoiceConversationController @Inject constructor(
     }
 
     suspend fun interrupt() {
+        stopConversationListening()
         asrTurnSeq.incrementAndGet()
         activeGateDeferred?.complete(GateDecision.Rejected("Interrupted"))
         val prevAsr = asrJob
@@ -467,7 +524,9 @@ class VoiceConversationController @Inject constructor(
         pttPromotedToTap.set(false)
         pttPressedAtElapsedMs.set(0L)
         runCatching { liveAsrSession.cancel() }
-        runCatching { prevAsr?.cancelAndJoin() }
+        if (prevAsr != currentCoroutineContext()[Job]) {
+            runCatching { prevAsr?.cancelAndJoin() }
+        }
         interruptPlaybackInternal(notifyProvider = true)
         _uiState.update {
             it.copy(
@@ -482,6 +541,7 @@ class VoiceConversationController @Inject constructor(
     }
 
     suspend fun endSession() {
+        stopConversationListening()
         activeGateDeferred?.complete(GateDecision.Rejected("Session ended"))
         sessionMutex.withLock {
             endSessionLocked("Session ended")
@@ -705,6 +765,22 @@ class VoiceConversationController @Inject constructor(
         when (event) {
             is ProviderEvent.Connected -> {
                 val active = coordinator.activeProvider.value
+                if (active?.type?.isRestTextProvider == true) {
+                    sessionAudioMutex.withLock {
+                        captureJob?.cancelAndJoin()
+                        captureJob = null
+                        val audio = context.getSystemService(AudioManager::class.java)
+                        val bluetooth = audio.availableCommunicationDevices.any {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        }
+                        if (!bluetooth && audio.mode != AudioManager.MODE_IN_CALL &&
+                            audio.mode != AudioManager.MODE_RINGTONE) {
+                            audio.clearCommunicationDevice()
+                            audio.mode = AudioManager.MODE_NORMAL
+                        }
+                        sessionFocusRequest?.let { audio.abandonAudioFocusRequest(it) }
+                    }
+                }
                 if (!readySignal.isCompleted) readySignal.complete(true)
                 _uiState.update {
                     it.copy(
@@ -860,8 +936,18 @@ class VoiceConversationController @Inject constructor(
                 captureJob = null
             }
             if (wasActive) {
-                runCatching { audioManager.clearCommunicationDevice() }
-                runCatching { audioManager.mode = sessionPreviousAudioMode }
+                val hasBluetoothMic = audioManager.availableCommunicationDevices.any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                if (hasBluetoothMic) {
+                    runCatching {
+                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                        routePreferredCommunicationDevice(audioManager)
+                    }
+                } else {
+                    runCatching { audioManager.clearCommunicationDevice() }
+                    runCatching { audioManager.mode = sessionPreviousAudioMode }
+                }
                 sessionFocusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
             }
             wasActive
@@ -873,6 +959,7 @@ class VoiceConversationController @Inject constructor(
                 micHeldByAsr.set(false)
                 val stillActive = _uiState.value.isSessionActive && sessionJob?.isActive == true
                 if (hadSessionAudio && stillActive &&
+                    _uiState.value.activeProviderType?.isRestTextProvider != true &&
                     audioManager.mode != AudioManager.MODE_IN_CALL &&
                     audioManager.mode != AudioManager.MODE_RINGTONE
                 ) {
@@ -1021,12 +1108,24 @@ class VoiceConversationController @Inject constructor(
                 _uiState.update {
                     it.copy(
                         voiceState = VoiceState.IDLE,
-                        errorBanner = outcome.errorMessage,
-                        statusNote = "Ready"
+                        errorBanner = if (conversationActive.get()) null else outcome.errorMessage,
+                        statusNote = if (conversationActive.get()) "Conversation active — listening again" else "Ready"
                     )
                 }
                 if (_uiState.value.isSessionActive) {
                     scheduleIdleDisconnect()
+                }
+            }
+        }.also { job ->
+            job.invokeOnCompletion { error ->
+                if (error != null && error !is CancellationException && asrTurnSeq.get() == turnId) {
+                    SafeLog.e(TAG, "Voice turn failed; returning to wake listening", error)
+                    pttPromotedToTap.set(false)
+                    _uiState.update {
+                        it.copy(voiceState = VoiceState.IDLE, isPushToTalkActive = false,
+                            inputLevelDbfs = -90f, statusNote = "Ready",
+                            errorBanner = error.message ?: "Voice turn failed")
+                    }
                 }
             }
         }
@@ -1474,7 +1573,7 @@ class VoiceConversationController @Inject constructor(
             var levelThrottleCounter = 0
             var playbackLogCounter = 0
 
-            while (scope.isActive && _uiState.value.isSessionActive) {
+            while (currentCoroutineContext().isActive && _uiState.value.isSessionActive) {
                 val activeType = _uiState.value.activeProviderType
                 val pauseForAsr = micHeldByAsr.get() ||
                     (activeType?.isRestTextProvider == true && !ttsSpeechEngine.isSpeaking.value)
@@ -1706,6 +1805,7 @@ class VoiceConversationController @Inject constructor(
             pauseAndFlushTrack(track)
         }
         ttsBuffer.clear()
+        receivedTtsDelta = false
         ttsSpeechEngine.stop()
         if (notifyProvider) {
             coordinator.interrupt()
@@ -1718,6 +1818,7 @@ class VoiceConversationController @Inject constructor(
         settings: FridaySettings
     ) {
         if (!isFinal && delta.isNotEmpty()) {
+            receivedTtsDelta = true
             ttsBuffer.append(delta)
             val textSoFar = ttsBuffer.toString()
             val boundary = textSoFar.lastIndexOfAny(charArrayOf('.', '!', '?', '\n'))
@@ -1739,12 +1840,10 @@ class VoiceConversationController @Inject constructor(
         } else if (isFinal) {
             val remaining = ttsBuffer.toString().trim()
             ttsBuffer.clear()
-            val toSpeak = remaining.ifEmpty {
-                // If provider returned a single non-streaming block
-                if (delta.isNotBlank() && !_uiState.value.messages.lastOrNull()?.text.isNullOrBlank()) {
-                    ""
-                } else delta.trim()
-            }
+            // The transcript has already been updated. Track streaming input explicitly
+            // so a final-only response is spoken without repeating streamed sentences.
+            val toSpeak = remaining.ifEmpty { if (receivedTtsDelta) "" else delta.trim() }
+            receivedTtsDelta = false
             if (toSpeak.isNotEmpty()) {
                 _uiState.update { it.copy(voiceState = VoiceState.SPEAKING, statusNote = "Speaking...") }
                 scope.launch {
@@ -1983,6 +2082,11 @@ class VoiceConversationController @Inject constructor(
         private val STOP_PHRASES = setOf(
             "stop",
             "stop friday",
+        "end conversation",
+        "end the conversation",
+        "stop conversation",
+        "goodbye",
+        "bye friday",
             "hey friday stop",
             "friday stop",
             "cancel",

@@ -32,7 +32,7 @@ class TtsSpeechEngine @Inject constructor(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
-    private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     private suspend fun ensureInitialized(): TextToSpeech? = initMutex.withLock {
         if (tts != null && initializedOk) return tts
@@ -62,20 +62,20 @@ class TtsSpeechEngine @Inject constructor(
             }
 
             override fun onDone(utteranceId: String?) {
-                completeUtterance(utteranceId)
+                completeUtterance(utteranceId, success = true)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                completeUtterance(utteranceId)
+                completeUtterance(utteranceId, success = false)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                completeUtterance(utteranceId)
+                completeUtterance(utteranceId, success = false)
             }
 
             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                completeUtterance(utteranceId)
+                completeUtterance(utteranceId, success = false)
             }
         })
         tts = engine
@@ -83,13 +83,17 @@ class TtsSpeechEngine @Inject constructor(
         engine
     }
 
-    private fun completeUtterance(utteranceId: String?) {
+    private fun completeUtterance(utteranceId: String?, success: Boolean) {
         if (utteranceId != null) {
-            pendingUtterances.remove(utteranceId)?.complete(Unit)
+            pendingUtterances.remove(utteranceId)?.complete(success)
         }
         if (pendingUtterances.isEmpty()) {
             _isSpeaking.value = false
         }
+    }
+
+    suspend fun prewarm() {
+        ensureInitialized()
     }
 
     suspend fun speak(
@@ -109,11 +113,9 @@ class TtsSpeechEngine @Inject constructor(
         timeoutMs: Long = 12_000L
     ): Boolean {
         val deferred = enqueueSpeak(text, localeBcp47, speechRate, flushQueue) ?: return false
-        withTimeoutOrNull(timeoutMs) {
-            deferred.await()
-        }
-        _isSpeaking.value = false
-        return true
+        val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
+        if (result == null) stop()
+        return result ?: false
     }
 
     private suspend fun enqueueSpeak(
@@ -121,14 +123,15 @@ class TtsSpeechEngine @Inject constructor(
         localeBcp47: String,
         speechRate: Float,
         flushQueue: Boolean
-    ): CompletableDeferred<Unit>? {
+    ): CompletableDeferred<Boolean>? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
         val engine = ensureInitialized() ?: return null
 
         val utteranceId = UUID.randomUUID().toString()
-        val deferred = CompletableDeferred<Unit>()
+        val deferred = CompletableDeferred<Boolean>()
         pendingUtterances[utteranceId] = deferred
+        _isSpeaking.value = true
 
         val queued = withContext(Dispatchers.Main) {
             val targetLocale = Locale.forLanguageTag(localeBcp47)
@@ -142,7 +145,7 @@ class TtsSpeechEngine @Inject constructor(
             val queueMode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             if (flushQueue) {
                 pendingUtterances.keys.filter { it != utteranceId }.forEach { oldId ->
-                    pendingUtterances.remove(oldId)?.complete(Unit)
+                    pendingUtterances.remove(oldId)?.complete(false)
                 }
             }
             val params = Bundle()
@@ -150,6 +153,7 @@ class TtsSpeechEngine @Inject constructor(
         }
         if (!queued) {
             pendingUtterances.remove(utteranceId)
+            if (pendingUtterances.isEmpty()) _isSpeaking.value = false
             return null
         }
         return deferred
@@ -157,7 +161,7 @@ class TtsSpeechEngine @Inject constructor(
 
     fun stop() {
         _isSpeaking.value = false
-        pendingUtterances.values.forEach { it.complete(Unit) }
+        pendingUtterances.values.forEach { it.complete(false) }
         pendingUtterances.clear()
         runCatching { tts?.stop() }
     }

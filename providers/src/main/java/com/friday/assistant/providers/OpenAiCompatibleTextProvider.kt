@@ -241,6 +241,7 @@ class OpenAiCompatibleTextProvider(
                             val idx = (tcObj["index"] as? JsonPrimitive)?.intOrNull ?: 0
                             val acc = toolAccumulators.getOrPut(idx) { MutableToolCall() }
                             tcObj["id"].safeStringOrNull()?.let { acc.id = it }
+                            (tcObj["extra_content"] as? JsonObject)?.let { acc.extraContent = it }
                             val fn = tcObj["function"] as? JsonObject
                             fn?.get("name").safeStringOrNull()?.let { acc.name += it }
                             fn?.get("arguments").safeStringOrNull()?.let { acc.arguments.append(it) }
@@ -266,8 +267,11 @@ class OpenAiCompatibleTextProvider(
                         val toolCallsJson = buildJsonArray {
                             toolAccumulators.values.forEach { tc ->
                                 add(buildJsonObject {
+                                    if (tc.id.isBlank()) tc.id = "call_${System.nanoTime()}"
                                     put("id", tc.id)
                                     put("type", "function")
+                                    // Gemini validates this opaque signature on the next tool turn.
+                                    tc.extraContent?.let { put("extra_content", it) }
                                     put("function", buildJsonObject {
                                         put("name", tc.name)
                                         put("arguments", tc.arguments.toString())
@@ -316,12 +320,10 @@ class OpenAiCompatibleTextProvider(
         val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return
         val message = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
             ?: return
+        // Preserve the complete assistant message, including tool calls and provider metadata.
+        messages += message
         val content = message["content"].safeStringOrNull().orEmpty()
         if (content.isNotEmpty()) {
-            messages += buildJsonObject {
-                put("role", "assistant")
-                put("content", content)
-            }
             eventSink.emit(ProviderEvent.TranscriptDelta(content, isUser = false, isFinal = true))
         }
         val toolCalls = message["tool_calls"] as? JsonArray
@@ -341,6 +343,7 @@ class OpenAiCompatibleTextProvider(
     private class MutableToolCall(
         var id: String = "",
         var name: String = "",
+        var extraContent: JsonObject? = null,
         val arguments: StringBuilder = StringBuilder()
     )
 

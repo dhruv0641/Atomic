@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.media.AudioDeviceInfo
 import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
@@ -28,6 +29,7 @@ import com.friday.assistant.settings.BatteryMode
 import com.friday.assistant.settings.FridaySettings
 import com.friday.assistant.settings.SettingsRepository
 import com.friday.assistant.voice.LiveAsrSession
+import com.friday.assistant.voice.TtsSpeechEngine
 import com.friday.assistant.voice.VoiceConversationController
 import com.friday.assistant.voice.VoiceState
 import com.friday.assistant.wake.SherpaWakeWordEngine
@@ -38,11 +40,18 @@ import com.friday.assistant.wake.WakeRuntimeRegistry
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import com.friday.assistant.wake.WakeKeywords
+import android.os.SystemClock
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -65,6 +74,9 @@ class FridayAssistantService : Service() {
     lateinit var liveAsrSession: LiveAsrSession
 
     @Inject
+    lateinit var ttsSpeechEngine: TtsSpeechEngine
+
+    @Inject
     lateinit var floatingStopOverlayManager: FloatingStopOverlayManager
 
     @Inject
@@ -78,6 +90,10 @@ class FridayAssistantService : Service() {
     private var stateReceiver: BroadcastReceiver? = null
     private var modeListener: AudioManager.OnModeChangedListener? = null
     private var isForegrounded = false
+    private var conversationWakeLock: PowerManager.WakeLock? = null
+    private var previousInputAudioMode: Int? = null
+    private var speechWakeJob: Job? = null
+    private var speechWakePhrase: String? = null
     private var currentNotificationSummary = "Initializing..."
 
     override fun onCreate() {
@@ -123,6 +139,7 @@ class FridayAssistantService : Service() {
             )
         }
 
+        selectHeadsetInput()
         startCollectors()
     }
 
@@ -195,8 +212,17 @@ class FridayAssistantService : Service() {
         }
         modeListener = null
         floatingStopOverlayManager.setVisible(false)
-        serviceScope.launch { runCatching { wakeWordEngine.stop() } }
         serviceScope.cancel()
+        wakeWordEngine.cancelCapture()
+        runCatching { if (conversationWakeLock?.isHeld == true) conversationWakeLock?.release() }
+        conversationWakeLock = null
+        previousInputAudioMode?.let { previous ->
+            val audio = getSystemService(AudioManager::class.java)
+            if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                runCatching { audio.clearCommunicationDevice(); audio.mode = previous }
+            }
+        }
+        previousInputAudioMode = null
         wakeRuntimeRegistry.update {
             it.copy(
                 isServiceRunning = false,
@@ -211,10 +237,39 @@ class FridayAssistantService : Service() {
     }
 
     private fun startCollectors() {
+        serviceScope.launch { ttsSpeechEngine.prewarm() }
+
+        // Recover a capture loop that ended unexpectedly, without requiring a settings toggle.
+        serviceScope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val ui = voiceController.uiState.value
+                if (wakeRuntimeRegistry.state.value.isWakeListening &&
+                    !wakeWordEngine.diagnostics.value.isCapturing &&
+                    ui.voiceState == VoiceState.IDLE && !ui.isPushToTalkActive && !ui.isConversationActive &&
+                    ui.pendingConfirmation == null &&
+                    (!ui.isSessionActive || ui.activeProviderType?.isRestTextProvider == true)
+                ) {
+                    val settings = settingsRepository.settings.first()
+                    runCatching {
+                        if (WakeKeywords.usesSpeechRecognition(settings.wakePhrase)) {
+                            startSpeechWake(settings)
+                        } else {
+                            wakeWordEngine.start(settings.wakePhrase, settings.wakeSensitivity,
+                                wakeRuntimeRegistry.state.value.numThreads)
+                        }
+                    }.onFailure { SafeLog.w(TAG, "Wake capture retry failed: ${it.message}") }
+                }
+            }
+        }
         // Prewarm active language cache for fast wake-to-listening handover
         serviceScope.launch {
-            val lang = settingsRepository.settings.first().language.bcp47
-            liveAsrSession.prewarmLocale(lang)
+            val settings = settingsRepository.settings.first()
+            if (settings.assistantName.equals("Atomic", ignoreCase = true) &&
+                settings.wakePhrase.equals("Hey Friday", ignoreCase = true)) {
+                settingsRepository.update { it.copy(wakePhrase = "Atomic") }
+            }
+            liveAsrSession.prewarmLocale(settings.language.bcp47)
         }
 
         // Handle wake detections -> stop wake engine immediately -> launch ASR turn
@@ -256,17 +311,30 @@ class FridayAssistantService : Service() {
                 chargingFlow,
                 audioModeFlow
             ) { settings, voiceUi, screenOn, charging, audioMode ->
-                PolicySample(settings, voiceUi.voiceState, voiceUi.isSessionActive, voiceUi.isPushToTalkActive, voiceUi.pendingConfirmation != null, screenOn, charging, audioMode)
-            }.collect { sample ->
-                val isBusy = sample.voiceState != VoiceState.IDLE ||
-                    sample.isSessionActive ||
+                // REST connections do not own the microphone while idle. Keeping one open
+                // must not disable wake detection until the 90 second disconnect timer.
+                val holdsSessionMic = voiceUi.isSessionActive &&
+                    voiceUi.activeProviderType?.isRestTextProvider != true
+                PolicySample(settings, voiceUi.voiceState, holdsSessionMic, voiceUi.isPushToTalkActive, voiceUi.pendingConfirmation != null, screenOn, charging, audioMode, voiceUi.isConversationActive)
+            }.distinctUntilChanged().collect { sample ->
+                selectHeadsetInput()
+                val isBusy = sample.isConversationActive || sample.voiceState != VoiceState.IDLE ||
+                    sample.holdsSessionMic ||
                     sample.isPushToTalkActive ||
                     sample.hasPendingConfirmation
+                if (sample.isConversationActive && conversationWakeLock == null) {
+                    conversationWakeLock = getSystemService(PowerManager::class.java)
+                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Friday:Conversation")
+                        .apply { setReferenceCounted(false); acquire() }
+                } else if (!sample.isConversationActive && conversationWakeLock != null) {
+                    runCatching { conversationWakeLock?.release() }
+                    conversationWakeLock = null
+                }
                 val inCall = sample.audioMode == AudioManager.MODE_IN_CALL ||
                     sample.audioMode == AudioManager.MODE_RINGTONE
 
                 floatingStopOverlayManager.setVisible(
-                    sample.voiceState != VoiceState.IDLE || sample.hasPendingConfirmation
+                    sample.isConversationActive || sample.voiceState != VoiceState.IDLE || sample.hasPendingConfirmation
                 )
 
                 val decision = WakeBatteryPolicy.evaluate(
@@ -281,14 +349,17 @@ class FridayAssistantService : Service() {
                     )
                 )
 
-                if (decision.shouldCaptureWakeAudio) {
-                    wakeWordEngine.start(
-                        keyword = sample.settings.wakePhrase,
-                        sensitivity = sample.settings.wakeSensitivity,
-                        numThreads = decision.numThreads
-                    )
-                } else {
+                if (decision.shouldCaptureWakeAudio && WakeKeywords.usesSpeechRecognition(sample.settings.wakePhrase)) {
                     wakeWordEngine.stop()
+                    startSpeechWake(sample.settings)
+                } else {
+                    speechWakeJob?.cancelAndJoin()
+                    speechWakeJob = null
+                    if (decision.shouldCaptureWakeAudio) {
+                        wakeWordEngine.start(sample.settings.wakePhrase, sample.settings.wakeSensitivity, decision.numThreads)
+                    } else {
+                        wakeWordEngine.stop()
+                    }
                 }
 
                 val summaryText = when {
@@ -324,6 +395,58 @@ class FridayAssistantService : Service() {
                     stopForegroundAndSelf(decision.reason)
                 }
             }
+        }
+    }
+
+    private suspend fun startSpeechWake(settings: FridaySettings) {
+        if (speechWakeJob?.isActive == true && speechWakePhrase == settings.wakePhrase) return
+        speechWakeJob?.cancelAndJoin()
+        speechWakePhrase = settings.wakePhrase
+        speechWakeJob = serviceScope.launch {
+            val lock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Friday:AtomicWake")
+            lock.acquire()
+            try {
+                while (isActive) {
+                    val outcome = liveAsrSession.recognizeWakeTurn(settings.language.bcp47, onPartialResult = {})
+                    val command = WakeKeywords.commandAfterWake(settings.wakePhrase, outcome.text.orEmpty())
+                    if (command != null) {
+                        val detectedAt = SystemClock.elapsedRealtime()
+                        serviceScope.launch {
+                            wakeRuntimeRegistry.update {
+                                it.copy(lastWakeKeyword = "Atomic", lastWakeAtMs = detectedAt,
+                                    isWakeListening = false, statusMessage = "Atomic detected — listening")
+                            }
+                            voiceController.startConversationFromWakeText(command)
+                        }
+                        return@launch
+                    }
+                    delay(if (outcome.errorMessage != null) 700L else 200L)
+                }
+            } finally {
+                if (lock.isHeld) lock.release()
+            }
+        }
+    }
+
+    private fun selectHeadsetInput() {
+        val audio = getSystemService(AudioManager::class.java)
+        if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_RINGTONE) return
+        val headset = audio.availableCommunicationDevices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        }
+        if (headset == null) {
+            previousInputAudioMode?.let { previous ->
+                runCatching { audio.clearCommunicationDevice(); audio.mode = previous }
+            }
+            previousInputAudioMode = null
+            return
+        }
+        if (previousInputAudioMode == null) previousInputAudioMode = audio.mode
+        if (audio.mode != AudioManager.MODE_IN_COMMUNICATION || audio.communicationDevice?.id != headset.id) {
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            val selected = audio.setCommunicationDevice(headset)
+            SafeLog.i(TAG, "Bluetooth microphone routing requested: accepted=$selected")
         }
     }
 
@@ -427,12 +550,13 @@ class FridayAssistantService : Service() {
     private data class PolicySample(
         val settings: FridaySettings,
         val voiceState: VoiceState,
-        val isSessionActive: Boolean,
+        val holdsSessionMic: Boolean,
         val isPushToTalkActive: Boolean,
         val hasPendingConfirmation: Boolean,
         val screenOn: Boolean,
         val charging: Boolean,
-        val audioMode: Int
+        val audioMode: Int,
+        val isConversationActive: Boolean
     )
 
     companion object {
