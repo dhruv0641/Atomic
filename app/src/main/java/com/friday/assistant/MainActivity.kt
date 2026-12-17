@@ -39,6 +39,7 @@ import com.friday.assistant.ui.memory.MemoryScreen
 import com.friday.assistant.ui.memory.MemoryViewModel
 import com.friday.assistant.ui.onboarding.PermissionsOnboardingScreen
 import com.friday.assistant.ui.plugins.PluginsScreen
+import com.friday.assistant.ui.plugins.PluginsViewModel
 import com.friday.assistant.ui.settings.SettingsScreen
 import com.friday.assistant.ui.settings.SettingsViewModel
 import com.friday.assistant.ui.theme.FridayRed
@@ -98,7 +99,8 @@ private fun FridayRoot(
     homeViewModel: HomeViewModel,
     settingsViewModel: SettingsViewModel = hiltViewModel(),
     historyViewModel: HistoryViewModel = hiltViewModel(),
-    memoryViewModel: MemoryViewModel = hiltViewModel()
+    memoryViewModel: MemoryViewModel = hiltViewModel(),
+    pluginsViewModel: PluginsViewModel = hiltViewModel()
 ) {
     val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val conversationState by homeViewModel.conversationState.collectAsStateWithLifecycle()
@@ -181,7 +183,10 @@ private fun FridayRoot(
                         viewModel = memoryViewModel,
                         modifier = contentModifier
                     )
-                    FridayTab.PLUGINS -> PluginsScreen(modifier = contentModifier)
+                    FridayTab.PLUGINS -> PluginsScreen(
+                        viewModel = pluginsViewModel,
+                        modifier = contentModifier
+                    )
                     FridayTab.SETTINGS -> SettingsScreen(
                         uiState = uiState,
                         viewModel = settingsViewModel,

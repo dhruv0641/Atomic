@@ -45,6 +45,7 @@ object FastPathRouter {
         matchSms(cleaned)?.let { return it }
         matchNavigation(cleaned)?.let { return it }
         matchOpenApp(cleaned)?.let { return it }
+        matchPluginUtility(cleaned, lower)?.let { return it }
 
         return null
     }
@@ -514,6 +515,44 @@ object FastPathRouter {
                     displaySummary = "${platform.replaceFirstChar { it.uppercase() }} $kind: $body"
                 )
             }
+        }
+        return null
+    }
+
+    private fun matchPluginUtility(cleaned: String, lower: String): FastPathMatch? {
+        val calcMatch = Regex(
+            "^(?:please\\s+)?(?:calculate|compute|convert|evaluate)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (calcMatch != null) {
+            val expr = calcMatch.groupValues[1].trim()
+            if (expr.isNotBlank()) {
+                return FastPathMatch(
+                    toolName = "plugin_calculate",
+                    args = buildJsonObject { put("expression", expr) },
+                    actionCategory = ActionCategory.PLUGIN_TOOL,
+                    riskLevel = RiskLevel.READ,
+                    displaySummary = "Calculate $expr"
+                )
+            }
+        }
+        if (Regex("^(?:(?:check|get|show)\\s+)?(?:my\\s+)?(?:battery|device)\\s+status$|^check\\s+(?:my\\s+)?battery$|^how\\s+much\\s+battery$").matches(lower)) {
+            return FastPathMatch(
+                toolName = "plugin_device_status",
+                args = buildJsonObject {},
+                actionCategory = ActionCategory.PLUGIN_TOOL,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Device & battery status"
+            )
+        }
+        if (lower in setOf("read clipboard", "check clipboard", "what is on my clipboard", "what's on my clipboard")) {
+            return FastPathMatch(
+                toolName = "plugin_read_clipboard",
+                args = buildJsonObject {},
+                actionCategory = ActionCategory.PLUGIN_TOOL,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Read clipboard"
+            )
         }
         return null
     }

@@ -35,3 +35,8 @@ Tests below require physical human interaction (your voice, an incoming/outgoing
 - [ ] **P6-M2 (Accessibility Screen Control Allowlist & Hard Blocks):** Grant **Accessibility** service in Settings -> **System Integration**, add an allowed app package, test `"read screen"` / `"click <button>"`, verify sensitive targets (`send`, `pay`, `delete`, `confirm`) force confirmation, and verify banking/UPI/password/OxygenOS Security apps remain unconditionally hard-blocked.
 - [ ] **P6-M3 (WhatsApp / Instagram / Facebook Draft & Send Confirmation):** Say `"send WhatsApp to <contact> saying hello"` or `"draft Instagram message to <user> hello"`, verify Friday requires confirmation (`WhatsApp`/`Instagram`/`Facebook` send) and opens the target composer/chat cleanly without auto-tapping send.
 
+## Phase 7 — Built-in Plugins & Remote MCP (Physical Checks)
+- [ ] **P7-M1 (Built-in Plugins Tab & Fast Path):** Open the **Plugins** tab, verify `Calculator & Unit Converter` and `Device & Battery Diagnostics` are active, ask `"calculate 15 * 24"` and `"check battery status"` offline, toggle `Clipboard Utility` ON, and test `"read clipboard"`.
+- [ ] **P7-M2 (Live Remote MCP Server):** In **Plugins -> Add MCP**, add a live Streamable HTTP (`2026-07-28`) or Legacy HTTP+SSE server with a bearer token, tap **Sync / Test**, verify `CONNECTED` status and `HIGH` risk badges on discovered tools, and invoke a discovered tool via Friday voice/text to verify the confirmation gate triggers before execution.
+
+

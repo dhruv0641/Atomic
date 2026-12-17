@@ -12,19 +12,19 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-internal fun JsonObject.str(key: String): String? =
+fun JsonObject.str(key: String): String? =
     this[key]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }?.takeIf { it.isNotBlank() }
 
-internal fun JsonObject.bool(key: String): Boolean? =
+fun JsonObject.bool(key: String): Boolean? =
     this[key]?.let { runCatching { it.jsonPrimitive.booleanOrNull }.getOrNull() }
 
-internal fun JsonObject.int(key: String): Int? =
+fun JsonObject.int(key: String): Int? =
     this[key]?.let { runCatching { it.jsonPrimitive.intOrNull }.getOrNull() }
 
-internal fun JsonObject.long(key: String): Long? =
+fun JsonObject.long(key: String): Long? =
     this[key]?.let { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() }
 
-internal fun objectSchema(
+fun objectSchema(
     properties: Map<String, JsonObject>,
     required: List<String> = emptyList()
 ): JsonObject = buildJsonObject {
@@ -37,7 +37,7 @@ internal fun objectSchema(
     }
 }
 
-internal fun stringProp(description: String, enumValues: List<String>? = null): JsonObject = buildJsonObject {
+fun stringProp(description: String, enumValues: List<String>? = null): JsonObject = buildJsonObject {
     put("type", "string")
     put("description", description)
     if (!enumValues.isNullOrEmpty()) {
@@ -45,12 +45,12 @@ internal fun stringProp(description: String, enumValues: List<String>? = null): 
     }
 }
 
-internal fun intProp(description: String): JsonObject = buildJsonObject {
+fun intProp(description: String): JsonObject = buildJsonObject {
     put("type", "integer")
     put("description", description)
 }
 
-internal fun boolProp(description: String): JsonObject = buildJsonObject {
+fun boolProp(description: String): JsonObject = buildJsonObject {
     put("type", "boolean")
     put("description", description)
 }

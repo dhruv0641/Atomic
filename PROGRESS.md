@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Phase 6 Complete — Proceeding to Phase 7 (Remote MCP & Built-in Plugin Interface).
+**Current Milestone:** Phase 7 Complete — Proceeding to Phase 8 (Red-Team Security, Crash Handling, Profiling & Signed Release APK).
 
 ---
 
@@ -17,8 +17,8 @@
 | **P3** | Fast-path router, core tools, calls, UI/voice confirmation gate | Passed | `b4028ea` |
 | **P4** | Wake word, `microphone` FGS, default assistant role, QS tile, widget, floating Stop, spoken `"stop"`, OxygenOS battery guide | Passed | `aaf1b31` |
 | **P5** | Encrypted SQLCipher memory & conversation history, PII/credential sanitizer, Private Mode, Memory/History UI | Passed | `d861a18` |
-| **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Passed | Pending commit |
-| **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Pending | — |
+| **P6** | Notifications, screen control allowlist, WhatsApp/Instagram/Facebook drafts | Passed | `d79e38b` |
+| **P7** | Remote MCP (`2026-07-28` + fallback) & built-in plugin interface | Passed | Pending commit |
 | **P8** | Prompt injection tests, crash handling, perf profiling, 8h battery test, signed release APK, README | Pending | — |
 
 ---
@@ -117,6 +117,12 @@
   3. `Phase6AutomationAndSocialInstrumentedTest#manifestDeclaresNotificationListenerAndAccessibilityServices`: Verified `FridayNotificationListenerService` and `FridayAccessibilityService` declarations in `AndroidManifest.xml`.
 - **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
 
+### Phase 7 (Built-in Kotlin Plugins & Remote MCP over Streamable HTTP / Legacy SSE)
+- **Unit tests (`60 passed, 0 failed`):** Added 5 tests across `:plugins` (`McpAndPluginsUnitTest`, 4 tests) and `:tools` (`FastPathPhase7Test`, 1 test) covering Streamable HTTP (`2026-07-28` + `MCP-Protocol-Version` + `MCP-Session-Id` + SSE responses), automatic fallback on HTTP 405 to Legacy HTTP+SSE (`event: endpoint` + `POST` messages), `HIGH`-risk escalation for mutating tools, secret redaction + `UntrustedData(PLUGIN_OUTPUT)` wrapping, `CalculatorPlugin` arithmetic/conversions, and plugin fast-path routing (`calculate ...`, `check battery status`, `read clipboard`).
+- **Instrumented suite on OnePlus 12 (`16 passed, 0 failed, 0 skipped` across Phases 1–7 non-spike tests in `40.541 s`):**
+  1. `Phase7PluginsMcpInstrumentedTest#builtInPluginsToggleAndRemoteMcpStreamableHttpEnforcesKeystoreVaultUntrustedTagAndConfirmationGate`: Verified live `CalculatorPlugin`, `DeviceDiagnosticsPlugin` (with `ACCESS_NETWORK_STATE`), and `ClipboardPlugin` dynamic enable/disable in `ToolRegistry`, Keystore-encrypted MCP auth token vault (`mcp_keys.enc`), Streamable HTTP (`2026-07-28`) loopback handshake + tool discovery, `VoiceConversationController` Cloud Path confirmation gate before MCP execution, and `UntrustedData(PLUGIN_OUTPUT)` + secret scrubbing on tool responses.
+- **Secret scan:** `0` leaked `sk-`, `AIza`, `Authorization: Bearer`, or `?key=` tokens in `logcat`.
+
 ---
 
 ## Failed Tests
@@ -125,5 +131,5 @@
 ---
 
 ## Untested / Pending
-- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, and Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks.
-- **Phases P7–P8:** Not yet implemented or tested.
+- **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks, and Phase 7 live Remote MCP server / Plugins tab UI checks.
+- **Phase P8:** Not yet implemented or tested.
