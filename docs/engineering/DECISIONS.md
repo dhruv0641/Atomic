@@ -20,3 +20,13 @@
 - **Problem:** Continuous `SpeechRecognizer` standby for `"Atomic"` held an indefinite `PARTIAL_WAKE_LOCK` (`1h11m+`) and stalled mic handovers.
 - **Selected Approach:** Expand CMU ARPAbet phoneme variants for `"atomic"` and `"hey atomic"` in `WakeKeywords.kt` and prime chunked Zipformer2 with `0.25s` leading silence in `SherpaWakeWordEngine.evaluatePcm16kHz`.
 - **Verification:** `PhaseSSpikeInstrumentedTest#spike4` achieved 5/5 en-IN/en-US TTS triggers and 0/4 false positives without any wake lock or `SpeechRecognizer` loop.
+
+## ADR-005: Non-Cancellable Ownership Assignment for Native Audio Leases
+- **Problem:** Cancelling a coroutine while `withContext(NonCancellable + Dispatchers.IO) { MicrophonePcmSource.open(...) }` returned could throw `CancellationException` before `val source = ...` assigned in the outer scope, leaking `AudioRecord` and blocking subsequent turns for 1500 ms.
+- **Selected Approach:** Commit `source` / `leaseId` ownership fields *inside* the `NonCancellable` block prior to `currentCoroutineContext().ensureActive()` across `LiveAsrSession`, `SherpaWakeWordEngine`, and `SpeechInputEngine`.
+- **Verification:** `0` `AudioSessionMgr` timeouts and `0` leaks across 35/35 full instrumented tests and 23/23 varied-order tests including 50x handover stress (`p50=0ms, p95=0ms`).
+
+## ADR-006: Multilingual ASR Routing & Optional Local Pack Layout
+- **Problem:** OnePlus 12 `AiAi` supports `en-IN` offline (`INSTALLED`), `hi-IN` (`SUPPORTED_DOWNLOADABLE`), and `UNSUPPORTED` for `gu-IN`.
+- **Selected Approach:** `MultilingualAsrRouter` prioritizes verified `AiAi` -> installed local Sherpa pack (`filesDir/asr-models/<locale>`) -> streaming provider audio -> system `SpeechRecognizer`; Hinglish and Gujarati-English use `en-IN` `AiAi` + LLM code-switching normalization or native audio providers.
+

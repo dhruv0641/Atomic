@@ -150,7 +150,17 @@ class SherpaWakeWordEngine @Inject constructor(
     val diagnostics: StateFlow<WakeCaptureDiagnostics> = _diagnostics.asStateFlow()
 
     override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) {
+        startIfPermitted(keyword, sensitivity, numThreads) { true }
+    }
+
+    override suspend fun startIfPermitted(
+        keyword: String,
+        sensitivity: Float,
+        numThreads: Int,
+        canStart: () -> Boolean
+    ) {
         lifecycleMutex.withLock {
+            if (!canStart()) return
             val threads = numThreads.coerceIn(1, 2)
             val threshold = PcmAudioMath.sensitivityToThreshold(sensitivity)
             val keywords = WakeKeywords.phonemes(keyword)
@@ -209,7 +219,15 @@ class SherpaWakeWordEngine @Inject constructor(
         _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
     }
 
-    fun drainPreRollPcm16(): ShortArray = preRollBuffer.snapshotAndClear()
+    override fun drainPreRollPcm16(maxSamples: Int): ShortArray {
+        val raw = preRollBuffer.snapshotAndClear()
+        val boundedMax = maxSamples.coerceIn(MIN_PREROLL_SAMPLES, MAX_PREROLL_SAMPLES)
+        return if (raw.size <= boundedMax) {
+            raw
+        } else {
+            raw.copyOfRange(raw.size - boundedMax, raw.size)
+        }
+    }
 
     private fun requestStopActiveRecorder() {
         val rec = activeAudioRecord
@@ -322,20 +340,23 @@ class SherpaWakeWordEngine @Inject constructor(
         var leaseId: Long? = null
 
         try {
-            val lease = audioSessionManager.acquire(
-                role = AudioClientRole.WAKE_WORD,
-                ownerTag = "SherpaWakeWordEngine",
-                shutdownTimeoutMs = SHUTDOWN_JOIN_TIMEOUT_MS
-            ) { revokedId ->
-                if (activeLeaseId == revokedId) {
-                    stopRequested = true
-                    requestStopActiveRecorder()
-                    captureJob?.cancel()
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val lease = audioSessionManager.acquire(
+                    role = AudioClientRole.WAKE_WORD,
+                    ownerTag = "SherpaWakeWordEngine",
+                    shutdownTimeoutMs = SHUTDOWN_JOIN_TIMEOUT_MS
+                ) { revokedId ->
+                    if (activeLeaseId == revokedId) {
+                        stopRequested = true
+                        requestStopActiveRecorder()
+                        captureJob?.cancel()
+                    }
                 }
+                leaseId = lease.sessionId
+                activeLeaseId = lease.sessionId
+                _diagnostics.value = _diagnostics.value.copy(audioSessionId = lease.sessionId)
             }
-            leaseId = lease.sessionId
-            activeLeaseId = lease.sessionId
-            _diagnostics.value = _diagnostics.value.copy(audioSessionId = lease.sessionId)
+            val acquiredLeaseId = leaseId!!
 
             if (stopRequested || !currentCoroutineContext().isActive) return
 
@@ -402,7 +423,7 @@ class SherpaWakeWordEngine @Inject constructor(
             }
             activeAudioRecord = audioRecord
 
-            val sessionIdForCallback = lease.sessionId
+            val sessionIdForCallback = acquiredLeaseId
             val clientAudioSessionId = audioRecord.audioSessionId
             recordingCallback = object : AudioManager.AudioRecordingCallback() {
                 override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
@@ -547,6 +568,8 @@ class SherpaWakeWordEngine @Inject constructor(
         private const val COOLDOWN_MS = 1500L
         private const val TIMING_WINDOW = 200
         private const val SHUTDOWN_JOIN_TIMEOUT_MS = 1_500L
+        private const val MIN_PREROLL_SAMPLES = 4_800 // 300 ms @ 16 kHz
+        private const val MAX_PREROLL_SAMPLES = 12_000 // 750 ms @ 16 kHz
         private const val ZH_EN_DIR = "sherpa/kws-zh-en"
     }
 }

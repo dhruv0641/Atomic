@@ -12,6 +12,7 @@ import com.friday.assistant.system.FridayAssistantService
 import com.friday.assistant.system.OxygenOsGuideHelper
 import com.friday.assistant.voice.ConversationUiState
 import com.friday.assistant.voice.VoiceConversationController
+import com.friday.assistant.voice.VoiceEngineSnapshot
 import com.friday.assistant.wake.SherpaWakeWordEngine
 import com.friday.assistant.wake.WakeCaptureDiagnostics
 import com.friday.assistant.wake.WakeRuntimeRegistry
@@ -34,6 +35,7 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     val conversationState: StateFlow<ConversationUiState> = voiceController.uiState
+    val engineSnapshot: StateFlow<VoiceEngineSnapshot> = voiceController.engineSnapshot
     val wakeState: StateFlow<WakeRuntimeSnapshot> = wakeRuntimeRegistry.state
     val wakeDiagnostics: StateFlow<WakeCaptureDiagnostics> = wakeWordEngine.diagnostics
     val accessibilityState: StateFlow<AccessibilityBridgeSnapshot> = accessibilityBridgeState.state

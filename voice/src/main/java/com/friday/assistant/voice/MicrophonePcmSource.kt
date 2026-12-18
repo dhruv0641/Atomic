@@ -42,6 +42,7 @@ internal class MicrophonePcmSource private constructor(
     private val finished = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
     private val clientSilenced = AtomicBoolean(false)
+    private val recordStateLock = Any()
     @Volatile
     private var activeDeviceLabel: String? = null
     private var recordingCallback: AudioManager.AudioRecordingCallback? = null
@@ -83,10 +84,12 @@ internal class MicrophonePcmSource private constructor(
 
         try {
             ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
-                if (finished.get()) return
-                recorder.startRecording()
-                check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    "Microphone failed to start"
+                synchronized(recordStateLock) {
+                    if (finished.get()) return
+                    recorder.startRecording()
+                    check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        "Microphone failed to start"
+                    }
                 }
 
                 val leveler = SpeechInputGain(adaptiveNoiseFloor = true, route = route)
@@ -152,9 +155,11 @@ internal class MicrophonePcmSource private constructor(
 
     fun finish() {
         if (finished.compareAndSet(false, true)) {
-            runCatching {
-                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    recorder.stop()
+            synchronized(recordStateLock) {
+                runCatching {
+                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        recorder.stop()
+                    }
                 }
             }
         }
@@ -173,7 +178,9 @@ internal class MicrophonePcmSource private constructor(
         }
         recordingCallback = null
         closePipe()
-        runCatching { recorder.release() }
+        synchronized(recordStateLock) {
+            runCatching { recorder.release() }
+        }
         audioSessionManager.release(lease.sessionId)
     }
 
@@ -191,6 +198,7 @@ internal class MicrophonePcmSource private constructor(
             ) {
                 if (created) {
                     sourceRef.finish()
+                    sourceRef.closePipe()
                 }
             }
 

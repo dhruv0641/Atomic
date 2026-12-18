@@ -52,6 +52,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -85,6 +87,7 @@ class FridayAssistantService : Service() {
     lateinit var accessibilityBridgeState: AccessibilityBridgeState
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val wakePolicyMutex = Mutex()
     private val screenInteractiveFlow = MutableStateFlow(true)
     private val chargingFlow = MutableStateFlow(false)
     private val audioModeFlow = MutableStateFlow(AudioManager.MODE_NORMAL)
@@ -97,8 +100,12 @@ class FridayAssistantService : Service() {
     private var previousInputAudioMode: Int? = null
     private var currentNotificationSummary = "Initializing..."
 
+    @Volatile
+    private var isServiceDestroyed = false
+
     override fun onCreate() {
         super.onCreate()
+        isServiceDestroyed = false
         createNotificationChannel()
         WakeRecoveryNotifier.clear(this)
 
@@ -214,6 +221,7 @@ class FridayAssistantService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         stateReceiver?.let { runCatching { unregisterReceiver(it) } }
         stateReceiver = null
         modeListener?.let { listener ->
@@ -252,21 +260,21 @@ class FridayAssistantService : Service() {
             while (isActive) {
                 delay(1_000L)
                 renewConversationWakeLockIfNeeded()
-                val ui = voiceController.uiState.value
-                if (wakeRuntimeRegistry.state.value.isWakeListening &&
-                    !wakeWordEngine.diagnostics.value.isCapturing &&
-                    ui.voiceState == VoiceState.IDLE && !ui.isPushToTalkActive && !ui.isConversationActive &&
-                    ui.pendingConfirmation == null &&
-                    (!ui.isSessionActive || ui.activeProviderType?.isRestTextProvider == true)
-                ) {
+                wakePolicyMutex.withLock {
                     val settings = settingsRepository.settings.first()
-                    runCatching {
-                        wakeWordEngine.start(
-                            keyword = settings.wakePhrase,
-                            sensitivity = settings.wakeSensitivity,
-                            numThreads = wakeRuntimeRegistry.state.value.numThreads
-                        )
-                    }.onFailure { SafeLog.w(TAG, "Wake capture retry failed: ${it.message}") }
+                    if (wakeRuntimeRegistry.state.value.isWakeListening &&
+                        !wakeWordEngine.diagnostics.value.isCapturing &&
+                        shouldCaptureWakeNow(settings)
+                    ) {
+                        runCatching {
+                            wakeWordEngine.startIfPermitted(
+                                keyword = settings.wakePhrase,
+                                sensitivity = settings.wakeSensitivity,
+                                numThreads = wakeRuntimeRegistry.state.value.numThreads,
+                                canStart = { shouldCaptureWakeNow(settings) }
+                            )
+                        }.onFailure { SafeLog.w(TAG, "Wake capture retry failed: ${it.message}") }
+                    }
                 }
             }
         }
@@ -344,71 +352,101 @@ class FridayAssistantService : Service() {
                     releaseConversationWakeLock()
                 }
 
-                val inCall = sample.audioMode == AudioManager.MODE_IN_CALL ||
-                    sample.audioMode == AudioManager.MODE_RINGTONE
-
                 floatingStopOverlayManager.setVisible(
                     sample.isConversationActive || sample.voiceState != VoiceState.IDLE || sample.hasPendingConfirmation
                 )
 
-                val decision = WakeBatteryPolicy.evaluate(
-                    WakePolicyInput(
-                        wakeWordEnabled = sample.settings.wakeWordEnabled,
-                        hasMicPermission = hasRecordAudioPermission(),
-                        batteryMode = sample.settings.batteryMode.toWakeMode(),
-                        isScreenInteractive = sample.screenOn,
-                        isCharging = sample.charging,
-                        isBusyWithVoiceTurn = isBusy,
-                        isInTelephonyCall = inCall
+                val shouldCapture = wakePolicyMutex.withLock {
+                    val freshUi = voiceController.uiState.value
+                    val freshBusy = freshUi.isConversationActive || freshUi.voiceState != VoiceState.IDLE ||
+                        (freshUi.isSessionActive && freshUi.activeProviderType?.isRestTextProvider != true) ||
+                        freshUi.isPushToTalkActive ||
+                        freshUi.pendingConfirmation != null
+                    val freshInCall = audioModeFlow.value == AudioManager.MODE_IN_CALL ||
+                        audioModeFlow.value == AudioManager.MODE_RINGTONE
+                    val freshDecision = WakeBatteryPolicy.evaluate(
+                        WakePolicyInput(
+                            wakeWordEnabled = sample.settings.wakeWordEnabled,
+                            hasMicPermission = hasRecordAudioPermission(),
+                            batteryMode = sample.settings.batteryMode.toWakeMode(),
+                            isScreenInteractive = screenInteractiveFlow.value,
+                            isCharging = chargingFlow.value,
+                            isBusyWithVoiceTurn = freshBusy,
+                            isInTelephonyCall = freshInCall
+                        )
                     )
-                )
-
-                if (decision.shouldCaptureWakeAudio) {
-                    wakeWordEngine.start(
-                        keyword = sample.settings.wakePhrase,
-                        sensitivity = sample.settings.wakeSensitivity,
-                        numThreads = decision.numThreads
-                    )
-                } else {
-                    wakeWordEngine.stop()
+                    if (freshDecision.shouldCaptureWakeAudio) {
+                        wakeWordEngine.startIfPermitted(
+                            keyword = sample.settings.wakePhrase,
+                            sensitivity = sample.settings.wakeSensitivity,
+                            numThreads = freshDecision.numThreads,
+                            canStart = { shouldCaptureWakeNow(sample.settings) }
+                        )
+                    } else {
+                        wakeWordEngine.stop()
+                    }
+                    freshDecision
                 }
+
+                if (isServiceDestroyed) return@collect
 
                 val summaryText = when {
                     sample.voiceState == VoiceState.LISTENING -> "Listening..."
                     sample.voiceState == VoiceState.THINKING -> "Thinking..."
                     sample.voiceState == VoiceState.SPEAKING -> "Speaking..."
                     sample.voiceState == VoiceState.AWAITING_CONFIRMATION -> "Awaiting confirmation"
-                    else -> decision.reason
+                    else -> shouldCapture.reason
                 }
 
                 wakeRuntimeRegistry.update {
                     it.copy(
                         isServiceRunning = true,
-                        isWakeListening = decision.shouldCaptureWakeAudio,
+                        isWakeListening = shouldCapture.shouldCaptureWakeAudio,
                         isPausedForTurn = isBusy,
-                        isScreenInteractive = sample.screenOn,
-                        isCharging = sample.charging,
+                        isScreenInteractive = screenInteractiveFlow.value,
+                        isCharging = chargingFlow.value,
                         batteryModeName = sample.settings.batteryMode.name,
                         statusMessage = summaryText,
-                        numThreads = decision.numThreads,
+                        numThreads = shouldCapture.numThreads,
                         requiresUserResume = false,
                         resumeGuidance = null
                     )
                 }
 
-                updateNotification(summaryText, wakeListening = decision.shouldCaptureWakeAudio)
+                updateNotification(summaryText, wakeListening = shouldCapture.shouldCaptureWakeAudio)
                 FridayWidgetProvider.updateAllWidgets(
                     context = this@FridayAssistantService,
                     statusText = summaryText,
-                    wakeActive = decision.shouldCaptureWakeAudio
+                    wakeActive = shouldCapture.shouldCaptureWakeAudio
                 )
                 FridayTileService.requestTileSync(this@FridayAssistantService)
 
-                if (!decision.shouldRunService && !isBusy) {
-                    stopForegroundAndSelf(decision.reason)
+                if (!shouldCapture.shouldRunService && !isBusy) {
+                    stopForegroundAndSelf(shouldCapture.reason)
                 }
             }
         }
+    }
+
+    private fun shouldCaptureWakeNow(settings: FridaySettings): Boolean {
+        val ui = voiceController.uiState.value
+        val busy = ui.isConversationActive || ui.voiceState != VoiceState.IDLE ||
+            (ui.isSessionActive && ui.activeProviderType?.isRestTextProvider != true) ||
+            ui.isPushToTalkActive ||
+            ui.pendingConfirmation != null
+        val inCall = audioModeFlow.value == AudioManager.MODE_IN_CALL ||
+            audioModeFlow.value == AudioManager.MODE_RINGTONE
+        return WakeBatteryPolicy.evaluate(
+            WakePolicyInput(
+                wakeWordEnabled = settings.wakeWordEnabled,
+                hasMicPermission = hasRecordAudioPermission(),
+                batteryMode = settings.batteryMode.toWakeMode(),
+                isScreenInteractive = screenInteractiveFlow.value,
+                isCharging = chargingFlow.value,
+                isBusyWithVoiceTurn = busy,
+                isInTelephonyCall = inCall
+            )
+        ).shouldCaptureWakeAudio
     }
 
     private fun acquireOrRenewConversationWakeLock() {

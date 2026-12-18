@@ -20,7 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -92,7 +94,7 @@ internal object AsrAttemptPolicy {
         if (!attempt.outcome.text.isNullOrBlank()) return false
         val code = attempt.errorCode ?: return !attempt.readyReached
         if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return false
-        if (finishRequested && attempt.readyReached && !attempt.sawSpeechStart &&
+        if (finishRequested && (attempt.readyReached || !attempt.sawSpeechStart) &&
             (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
         ) return false
         return when (code) {
@@ -308,41 +310,46 @@ class LiveAsrSession @Inject constructor(
             // The direct on-device recognizer mic path can return NO_MATCH on OEM devices.
             // Own capture explicitly via AudioSessionManager; external test pipes retain their paths.
             if (useOnDevice && audioSourcePipe == null) {
-                val ownedSource = withContext(Dispatchers.IO) {
-                    MicrophonePcmSource.open(
+                withContext(NonCancellable + Dispatchers.IO) {
+                    val ownedSource = MicrophonePcmSource.open(
                         context = context,
                         audioSessionManager = audioSessionManager,
                         preRollPcm16 = preRollPcm16
                     )
+                    source = ownedSource
+                    activeMicSource = ownedSource
                 }
-                source = ownedSource
-                activeMicSource = ownedSource
+                currentCoroutineContext().ensureActive()
+                val owned = source!!
                 writer = launch(Dispatchers.IO) {
-                    ownedSource.stream(
+                    owned.stream(
                         onLevel = onRmsChangedDb,
                         onTelemetry = onCaptureTelemetry
                     )
                 }
             } else if (!useOnDevice && audioSourcePipe == null) {
-                systemLease = audioSessionManager.acquire(
-                    role = AudioClientRole.ASR_CAPTURE,
-                    ownerTag = "LiveAsrSystemRecognizer"
-                ) { revokedId ->
-                    attemptSeq.incrementAndGet()
-                    activeDeferred?.let { def ->
-                        if (!def.isCompleted) {
-                            def.complete(
-                                AsrAttemptResult(
-                                    outcome = AsrRecognitionOutcome(null, false, null)
+                withContext(NonCancellable) {
+                    systemLease = audioSessionManager.acquire(
+                        role = AudioClientRole.ASR_CAPTURE,
+                        ownerTag = "LiveAsrSystemRecognizer"
+                    ) { revokedId ->
+                        attemptSeq.incrementAndGet()
+                        activeDeferred?.let { def ->
+                            if (!def.isCompleted) {
+                                def.complete(
+                                    AsrAttemptResult(
+                                        outcome = AsrRecognitionOutcome(null, false, null)
+                                    )
                                 )
-                            )
+                            }
                         }
+                        withContext(Dispatchers.Main) {
+                            runCatching { activeRecognizer?.cancel() }
+                        }
+                        audioSessionManager.release(revokedId)
                     }
-                    withContext(Dispatchers.Main) {
-                        runCatching { activeRecognizer?.cancel() }
-                    }
-                    audioSessionManager.release(revokedId)
                 }
+                currentCoroutineContext().ensureActive()
             }
             runRecognizerAttempt(
                 useOnDevice = useOnDevice,

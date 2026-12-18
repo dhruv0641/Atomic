@@ -76,14 +76,18 @@ import com.friday.assistant.core.metrics.LatencyStage
 import com.friday.assistant.core.safety.ScreenControlPolicy
 import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BatteryMode
+import com.friday.assistant.settings.HumourLevel
 import com.friday.assistant.settings.LanguageOption
 import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.ProviderView
+import com.friday.assistant.settings.ResponseLength
+import com.friday.assistant.settings.SpeakingStyle
 import com.friday.assistant.settings.ThemeMode
 import com.friday.assistant.system.OxygenOsGuideHelper
 import com.friday.assistant.ui.theme.FridayAmber
 import com.friday.assistant.ui.theme.FridayGreen
 import com.friday.assistant.ui.theme.FridayRed
+import com.friday.assistant.voice.AsrBackendStrategy
 import java.text.DateFormat
 import java.util.Date
 
@@ -297,6 +301,38 @@ fun SettingsScreen(
                         )
                     }
                 }
+                if (uiState.asrLanguageReports.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Speech Recognition Backends",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            uiState.asrLanguageReports.forEach { report ->
+                                val strategyLabel = when (report.primaryStrategy) {
+                                    AsrBackendStrategy.ON_DEVICE_AIAI -> "On-device offline"
+                                    AsrBackendStrategy.LOCAL_SHERPA_STREAMING -> "Local Sherpa pack"
+                                    AsrBackendStrategy.PROVIDER_NATIVE_AUDIO -> "Streaming AI audio"
+                                    AsrBackendStrategy.SYSTEM_SPEECH_RECOGNIZER -> "System speech recognizer"
+                                }
+                                Text(
+                                    text = "${report.language.label}: $strategyLabel",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = assistantNameInput,
                     onValueChange = { assistantNameInput = it },
@@ -311,6 +347,120 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2
                 )
+
+                HorizontalDivider()
+                Text(
+                    text = "Voice & Conversation Style",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Speaking Style",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SpeakingStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = uiState.settings.speakingStyle == style,
+                            onClick = { viewModel.setSpeakingStyle(style) },
+                            label = { Text(style.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Response Length",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ResponseLength.entries.forEach { length ->
+                        FilterChip(
+                            selected = uiState.settings.responseLength == length,
+                            onClick = { viewModel.setResponseLength(length) },
+                            label = { Text(length.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Humour",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HumourLevel.entries.forEach { level ->
+                        FilterChip(
+                            selected = uiState.settings.humourLevel == level,
+                            onClick = { viewModel.setHumourLevel(level) },
+                            label = { Text(level.label) }
+                        )
+                    }
+                }
+                if (uiState.availableVoices.isNotEmpty()) {
+                    Text(
+                        text = "Voice Selection",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = uiState.settings.voiceName.equals("Default", ignoreCase = true),
+                            onClick = { viewModel.setVoiceName("Default") },
+                            label = { Text("Default") }
+                        )
+                        uiState.availableVoices.take(5).forEach { voice ->
+                            val shortVoice = voice.substringAfterLast("-").take(14)
+                            FilterChip(
+                                selected = uiState.settings.voiceName == voice,
+                                onClick = { viewModel.setVoiceName(voice) },
+                                label = { Text(shortVoice) }
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Speech Rate: ${String.format("%.2fx", uiState.settings.speechRate)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = uiState.settings.speechRate,
+                    onValueChange = viewModel::setSpeechRate,
+                    valueRange = 0.75f..1.5f
+                )
+                Text(
+                    text = "Voice Pitch: ${String.format("%.2fx", uiState.settings.voicePitch)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = uiState.settings.voicePitch,
+                    onValueChange = viewModel::setVoicePitch,
+                    valueRange = 0.75f..1.35f
+                )
+                Text(
+                    text = "Pause Between Clauses: ${uiState.settings.pauseDurationMs} ms",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = uiState.settings.pauseDurationMs.toFloat(),
+                    onValueChange = { viewModel.setPauseDurationMs(it.toLong()) },
+                    valueRange = 0f..400f
+                )
+                RuleSwitchRow(
+                    label = "Continuous Multi-Turn Follow-Up",
+                    checked = uiState.settings.persistentConversationEnabled,
+                    onCheckedChange = viewModel::setPersistentConversationEnabled
+                )
+                if (uiState.settings.persistentConversationEnabled) {
+                    Text(
+                        text = "Follow-Up Window: ${uiState.settings.conversationWindowMs / 1000L}s",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = uiState.settings.conversationWindowMs.toFloat(),
+                        onValueChange = { viewModel.setConversationWindowMs(it.toLong()) },
+                        valueRange = 5_000f..30_000f
+                    )
+                }
 
                 HorizontalDivider()
                 RuleSwitchRow(

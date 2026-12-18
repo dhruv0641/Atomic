@@ -14,8 +14,8 @@
 | **Phase 0** | Audit, Git Checkpoint, Device Inspection & Baseline Docs | 7 | 7 | 100% | DONE |
 | **Orchestrator** | Codex Primary + Antigravity Fallback Overnight Runner & Tests | 5 | 5 | 100% | DONE |
 | **Phase 1 (P0)** | Voice Reliability, Mic Ownership, Quiet Speech, Gemini Metadata, Test Stability & Lint | 8 | 8 | 100% | DONE |
-| **Phase 2** | Unified Conversation Engine, Streaming ASR/TTS, Barge-In, Multilingual, BT/Telephony | 0 | 8 | 0% | IN_PROGRESS |
-| **Phase 3** | Centralized Intelligence Orchestrator, Intent Router, Planner, Auth, Verifier & Replanning | 0 | 8 | 0% | TODO |
+| **Phase 2** | Unified Conversation Engine, Streaming ASR/TTS, Barge-In, Multilingual, BT/Telephony | 8 | 8 | 100% | DONE |
+| **Phase 3** | Centralized Intelligence Orchestrator, Intent Router, Planner, Auth, Verifier & Replanning | 0 | 8 | 0% | IN_PROGRESS |
 | **Phase 4** | Expanded Android & Application Control, OxygenOS Reliability & File/Email/System Flows | 0 | 7 | 0% | TODO |
 | **Phase 5** | Personal Memory Upgrade, Hybrid Retrieval, Corrections, Task/Procedural Memory & Private Mode | 0 | 7 | 0% | TODO |
 | **Phase 6** | Vision, OCR (Latin/Devanagari/Gujarati), CameraX, MediaProjection & Document Intelligence | 0 | 7 | 0% | TODO |
@@ -23,7 +23,7 @@
 | **Phase 8** | Local Intelligence Benchmarks (SM8650 CPU/GPU/NPU) & Resource-Aware Model Routing | 0 | 6 | 0% | TODO |
 | **Phase 9** | Companion Computer (OnePlus 12 ↔ Dell G15) Secure Pairing & Capability Protocol | 0 | 7 | 0% | TODO |
 | **Phase 10** | Production Hardening, 100-Scenario Eval Harness, Battery/Thermal Soak & Signed Release | 0 | 9 | 0% | TODO |
-| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **20** | **86** | **23%** | **IN_PROGRESS** |
+| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **28** | **86** | **33%** | **IN_PROGRESS** |
 
 > **Rule:** Mark a task `[x]` (`DONE`) **only** after code + build + test/device verification pass cleanly. Mark `[!]` (`BLOCKED`) if human action or unavailable hardware prevents completion, and continue independent tasks.
 
@@ -61,15 +61,15 @@
 
 ---
 
-## Phase 2 — Unified Conversation Engine (`0/8` — `0%`)
-- [ ] **P2-1:** Implement authoritative `VoiceState` machine (`Disabled`, `Standby`, `Activating`, `Listening`, `Understanding`, `Executing`, `Confirming`, `Speaking`, `Interrupting`, `Recovering`) with session/turn IDs and stale-event dropping. (`TODO`)
-- [ ] **P2-2:** Decompose monolithic `VoiceConversationController` (2,126 lines) into clean coordinated components (`SessionCoordinator`, `AudioSessionManager`, `WakeCoordinator`, `SpeechInputEngine`, `SpeechOutputEngine`). (`TODO`)
-- [ ] **P2-3:** Evaluate and integrate streaming on-device/offline multilingual ASR options (Sherpa-ONNX streaming / `whisper.cpp` / `AiAi`) and publish per-language reports (`en-IN`, `hi-IN`, `gu-IN`, Hinglish, Gujarati-English). (`TODO`)
-- [ ] **P2-4:** Improve speech endpoint detection and 300–750 ms pre-roll continuity so speech immediately after wake phrases (`Hey Friday ...`) is never clipped. (`TODO`)
-- [ ] **P2-5:** Harden full-duplex barge-in across hardware AEC + Silero VAD + TTS reference awareness, protocol-specific stream cancellation, and immediate `AudioTrack` flush (`p95 <= 250 ms`). (`TODO`)
-- [ ] **P2-6:** Implement incremental phrase-level TTS streaming + configurable voice/speed/pitch/pause/tone/personality/humour settings (`SpeechOutputEngine`). (`TODO`)
-- [ ] **P2-7:** Implement multi-turn conversational continuity: adaptive windows, reference resolution (`"him"`, `"the second one"`, `"tomorrow"`), mid-utterance corrections, and silent-turn handling. (`TODO`)
-- [ ] **P2-8:** Verify Bluetooth SCO/BLE headset connect/disconnect transitions and incoming telephony `MODE_IN_CALL`/`MODE_RINGTONE` preemption & safe recovery on OnePlus 12. (`TODO`)
+## Phase 2 — Unified Conversation Engine (`8/8` — `100%`)
+- [x] **P2-1:** Implement authoritative `VoiceState` machine (`Disabled`, `Standby`, `Activating`, `Listening`, `Understanding`, `Executing`, `Confirming`, `Speaking`, `Interrupting`, `Recovering`) with session/turn IDs and stale-event dropping. (`DONE`)
+- [x] **P2-2:** Decompose monolithic `VoiceConversationController` into clean coordinated components (`SessionCoordinator`, `AudioSessionManager`, `WakeCoordinator`, `SpeechInputEngine`, `SpeechOutputEngine`, `AudioRoutingMonitor`, `ConversationContextTracker`). (`DONE`)
+- [x] **P2-3:** Evaluate and integrate streaming on-device/offline multilingual ASR options (`MultilingualAsrRouter`, `SherpaStreamingAsrEngine`, `OnDeviceAsrProbe`) and publish per-language report (`docs/engineering/ASR_LANGUAGE_REPORT.md`). (`DONE`)
+- [x] **P2-4:** Improve speech endpoint detection (`SpeechEndpointDetector`) and 300–750 ms pre-roll continuity (`WakeCoordinator` + `WakePhrasePrefixStripper`) so speech immediately after wake phrases (`Hey Friday ...`) is never clipped. (`DONE`)
+- [x] **P2-5:** Harden full-duplex barge-in across hardware AEC + Silero VAD + TTS reference awareness (`BargeInDetector`, `CommunicationAudioProbe`), protocol-specific stream cancellation, and immediate `AudioTrack` flush (`8ms <= 250ms`). (`DONE`)
+- [x] **P2-6:** Implement incremental phrase-level TTS streaming (`SpeechClauseSplitter`, `SpeechOutputEngine`) + configurable voice/speed/pitch/pause/tone/personality/humour settings. (`DONE`)
+- [x] **P2-7:** Implement multi-turn conversational continuity (`ConversationContextTracker`): adaptive windows, reference resolution (`"him"`, `"the second one"`, `"tomorrow"`), mid-utterance corrections, and silent-turn handling. (`DONE`)
+- [x] **P2-8:** Verify Bluetooth SCO/BLE headset connect/disconnect transitions and incoming telephony `MODE_IN_CALL`/`MODE_RINGTONE` preemption & safe recovery on OnePlus 12 (`AudioRoutingMonitor`, `SessionCoordinator`, `Phase2VoiceEngineInstrumentedTest`). (`DONE`)
 
 ---
 

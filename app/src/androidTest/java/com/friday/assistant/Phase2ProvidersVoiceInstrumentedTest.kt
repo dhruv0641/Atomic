@@ -666,6 +666,19 @@ class Phase2ProvidersVoiceInstrumentedTest {
             assertTrue(initOk && tts != null)
             val engine = tts!!
             val wavFile = File(context.cacheDir, "diag_cmd.wav").apply { delete() }
+            val audioManager = context.getSystemService(AudioManager::class.java)
+            val previousMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxMusicVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val targetTestVolume = (maxMusicVolume * 0.65f).toInt().coerceAtLeast(1)
+            val adjustedVolume = previousMusicVolume < targetTestVolume
+            if (adjustedVolume) {
+                runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetTestVolume, 0) }
+            }
+            val effectiveMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            org.junit.Assume.assumeTrue(
+                "STREAM_MUSIC speaker volume is muted ($effectiveMusicVolume); skipping acoustic speaker-to-mic check",
+                effectiveMusicVolume > 0
+            )
             try {
                 engine.language = java.util.Locale.forLanguageTag("en-IN")
                 val synthOk = withTimeout(10_000L) {
@@ -866,6 +879,9 @@ class Phase2ProvidersVoiceInstrumentedTest {
                 liveAsr.cancel()
                 com.friday.assistant.core.logging.SafeLog.i("MicDiag", "MIC_PIPE outcome=$pipeOutcome")
             } finally {
+                if (adjustedVolume) {
+                    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, previousMusicVolume, 0) }
+                }
                 wavFile.delete()
                 engine.shutdown()
             }

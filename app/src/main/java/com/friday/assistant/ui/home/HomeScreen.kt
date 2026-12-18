@@ -82,6 +82,8 @@ import com.friday.assistant.ui.theme.FridayRed
 import com.friday.assistant.ui.theme.FridayTeal
 import com.friday.assistant.voice.ConversationMessage
 import com.friday.assistant.voice.ConversationUiState
+import com.friday.assistant.voice.VoiceEngineSnapshot
+import com.friday.assistant.voice.VoiceStage
 import com.friday.assistant.voice.VoiceState
 import com.friday.assistant.wake.WakeCaptureDiagnostics
 import com.friday.assistant.wake.WakeRuntimeSnapshot
@@ -94,6 +96,7 @@ fun HomeScreen(
     wakeState: WakeRuntimeSnapshot,
     wakeDiagnostics: WakeCaptureDiagnostics,
     accessibilityState: AccessibilityBridgeSnapshot = AccessibilityBridgeSnapshot(),
+    engineSnapshot: VoiceEngineSnapshot = VoiceEngineSnapshot(),
     onToggleWakeWord: () -> Unit,
     onTogglePrivateMode: () -> Unit,
     onPushToTalkStart: () -> Unit,
@@ -430,6 +433,34 @@ fun HomeScreen(
                         text = pathLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isFast) FridayGreen else FridayTeal,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (engineSnapshot.activeBackgroundTasks.isNotEmpty()) {
+                Surface(
+                    color = FridayAmber.copy(alpha = 0.16f),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(
+                        text = "Tasks (${engineSnapshot.activeBackgroundTasks.size}): ${
+                            engineSnapshot.activeBackgroundTasks.joinToString(", ") { it.label }
+                        }",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FridayAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            } else if (engineSnapshot.stage == VoiceStage.RECOVERING || engineSnapshot.stage == VoiceStage.INTERRUPTING) {
+                Surface(
+                    color = FridayAmber.copy(alpha = 0.16f),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(
+                        text = if (engineSnapshot.stage == VoiceStage.RECOVERING) "Recovering audio" else "Interrupting",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FridayAmber,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }

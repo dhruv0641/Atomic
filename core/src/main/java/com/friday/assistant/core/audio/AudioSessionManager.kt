@@ -91,6 +91,7 @@ class AudioSessionManager internal constructor(
         }
 
         if (previous != null) {
+            SafeLog.d(TAG, "Preempting id=${previous.sessionId} (${previous.role}/${previous.ownerTag}) for $role/$ownerTag")
             awaitPreviousRelease(previous, shutdownTimeoutMs)
         }
 
@@ -106,6 +107,7 @@ class AudioSessionManager internal constructor(
             totalAcquired++
             publishDiagnosticsLocked()
         }
+        SafeLog.d(TAG, "Acquired id=$newId ($role/$ownerTag)")
         AudioSessionLease(
             sessionId = newId,
             role = role,
@@ -126,6 +128,7 @@ class AudioSessionManager internal constructor(
                 prev
             }
             if (previous != null) {
+                SafeLog.d(TAG, "Revoking id=${previous.sessionId} (${previous.role}/${previous.ownerTag})")
                 awaitPreviousRelease(previous, shutdownTimeoutMs)
             }
         }
@@ -145,6 +148,7 @@ class AudioSessionManager internal constructor(
             }
             publishDiagnosticsLocked()
         }
+        SafeLog.d(TAG, "Released id=$sessionId (completed=${entryToComplete != null})")
         entryToComplete?.releasedSignal?.complete(Unit)
     }
 

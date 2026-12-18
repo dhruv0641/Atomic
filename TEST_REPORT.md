@@ -6,7 +6,27 @@
 
 ---
 
-## Latest Verification Run (Phase 1 Completed — 2026-12-18)
+## Latest Verification Run (Phase 2 Completed — 2026-12-18)
+
+| Check | Command | Result | Details |
+|---|---|---|---|
+| **Unit Tests (All 10 Modules)** | `.\gradlew.bat testDebugUnitTest "-Pksp.incremental=false" --no-configuration-cache --console=plain` | **PASS** | 35 test suites, **100 tests, 0 failed, 0 skipped** |
+| **Lint (All 10 Modules)** | `.\gradlew.bat lintDebug "-Pksp.incremental=false" --no-configuration-cache --console=plain` | **PASS** | **0 errors** across all 10 modules |
+| **Debug APK & AndroidTest Build** | `.\gradlew.bat :app:installDebug :app:installDebugAndroidTest "-Pksp.incremental=false" --no-configuration-cache` | **PASS** | In-place upgrade preserving app data & permissions |
+| **Instrumented (Full Combined Suite)** | `adb shell am instrument -w com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner` | **PASS** | **35/35 passed** across all 10 test classes (`167.522s`) |
+| **Instrumented (Varied Order)** | `PhaseSSpikeInstrumentedTest,Phase4WakeSystemInstrumentedTest,Phase2VoiceEngineInstrumentedTest,Phase2ProvidersVoiceInstrumentedTest` | **PASS** | **23/23 passed** (`139.446s`) — zero cross-test mic/wake leaks or `AudioSessionMgr` timeouts |
+| **Device Power & Wakelock Audit** | `adb shell dumpsys power` | **PASS** | `Wake Locks: size=0` (`0` Friday wakelocks) |
+| **Device Service Audit** | `adb shell dumpsys activity services com.friday.assistant` | **PASS** | Only system-bound `FridayNotificationListenerService`; `FridayAssistantService` stopped cleanly |
+| **Logcat Secret Scan** | `adb logcat -d \| Select-String -Pattern "AIzaSy\|sk-proj-\|x-goog-api-key\|Authorization: Bearer"` | **PASS** | `REAL_SECRET_LEAKS=0` |
+
+### Phase 2 Verification Highlights
+1. **NonCancellable Audio Lease & Recorder Race Fix:** Moved `source`/`leaseId` assignments inside `withContext(NonCancellable)` across `LiveAsrSession`, `SherpaWakeWordEngine`, and `SpeechInputEngine`, eliminating `AudioRecord`/lease leaks when parent coroutines cancel during `open()`. Zero `AudioSessionMgr` timeouts across 35/35 + 23/23 runs.
+2. **Unified Conversation Engine:** `VoiceStateMachine` (10 stages + session/turn tokens), `SessionCoordinator`, `SpeechInputEngine`, `SpeechOutputEngine` (`8 ms` PCM flush), `WakeCoordinator` (`pre-roll` + prefix stripping verified on device), `AudioRoutingMonitor` (BT/telephony), `MultilingualAsrRouter` (`docs/engineering/ASR_LANGUAGE_REPORT.md`), and `ConversationContextTracker`.
+3. **Post-Stop Fallback Guard:** `AsrAttemptPolicy.shouldRetryWithSystemRecognizer` skips system fallback after `finishRequested` once `readyReached` (`ERROR_NO_MATCH` / `ERROR_SPEECH_TIMEOUT`), keeping silent multi-turn loops under budget.
+
+---
+
+## Historical Run (Phase 1 Completed — 2026-12-18)
 
 | Check | Command | Result | Details |
 |---|---|---|---|

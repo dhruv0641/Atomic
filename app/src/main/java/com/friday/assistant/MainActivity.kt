@@ -104,6 +104,7 @@ private fun FridayRoot(
 ) {
     val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val conversationState by homeViewModel.conversationState.collectAsStateWithLifecycle()
+    val engineSnapshot by homeViewModel.engineSnapshot.collectAsStateWithLifecycle()
     val wakeState by homeViewModel.wakeState.collectAsStateWithLifecycle()
     val wakeDiagnostics by homeViewModel.wakeDiagnostics.collectAsStateWithLifecycle()
     val accessibilityState by homeViewModel.accessibilityState.collectAsStateWithLifecycle()
@@ -159,6 +160,7 @@ private fun FridayRoot(
                         wakeState = wakeState,
                         wakeDiagnostics = wakeDiagnostics,
                         accessibilityState = accessibilityState,
+                        engineSnapshot = engineSnapshot,
                         onToggleWakeWord = homeViewModel::onToggleWakeWord,
                         onTogglePrivateMode = homeViewModel::onTogglePrivateMode,
                         onPushToTalkStart = homeViewModel::onPushToTalkStart,

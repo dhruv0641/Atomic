@@ -259,4 +259,26 @@ Resolve all P0 voice/wake reliability bugs, microphone ownership deadlocks, quie
 ### Next implementation step
 Execute Phase 2 (`P2-1`..`P2-8`): authoritative `VoiceState` machine, `VoiceConversationController` decomposition, multilingual streaming ASR evaluation, pre-roll integration, full-duplex barge-in (`<=250ms`), incremental TTS & BT/telephony recovery.
 
+---
+
+## Milestone: Phase 2 — Unified Conversation Engine (2026-12-18)
+
+### Objective
+Deliver the modular real-time voice conversation architecture (`P2-1`..`P2-8`), eliminate `NonCancellable` audio-lease leaks, and verify end-to-end multilingual ASR, wake pre-roll continuity, full-duplex barge-in, incremental TTS streaming, multi-turn context tracking, and Bluetooth/telephony routing on OnePlus 12.
+
+### Root cause & fixes implemented
+1. **`P2-1` + `P2-2` (Authoritative `VoiceStateMachine` & Modular Engine):** Implemented 10-stage `VoiceStateMachine` (`Disabled`..`Recovering`) with monotonic `sessionId`/`turnId` fencing and stale-event dropping; decomposed `VoiceConversationController` into `SessionCoordinator`, `SpeechInputEngine`, `SpeechOutputEngine`, `WakeCoordinator`, `AudioRoutingMonitor`, and `ConversationContextTracker`.
+2. **NonCancellable Lease Ownership Race Fix:** Committed `source`/`leaseId` assignments *inside* `withContext(NonCancellable)` before `ensureActive()` across `LiveAsrSession`, `SherpaWakeWordEngine`, and `SpeechInputEngine`, eliminating `AudioRecord`/lease leaks during coroutine cancellation (`0` `AudioSessionMgr` timeouts across 35/35 + 23/23 tests).
+3. **`P2-3` + `P2-4` (Multilingual ASR & Pre-Roll Continuity):** Built `MultilingualAsrRouter` + `SherpaStreamingAsrEngine`, published `docs/engineering/ASR_LANGUAGE_REPORT.md` from OnePlus 12 telemetry (`en-IN` `INSTALLED`, `hi-IN` `SUPPORTED_DOWNLOADABLE`, `gu-IN` `UNSUPPORTED`), and wired `SpeechEndpointDetector` + `WakeCoordinator` pre-roll + `WakePhrasePrefixStripper`.
+4. **`P2-5` + `P2-6` + `P2-7` + `P2-8`:** Hardened `BargeInDetector` (`8ms` `AudioTrack` flush `<= 250ms`), `SpeechClauseSplitter` incremental TTS with configurable voice/speed/pitch/pause/style/humour, `ConversationContextTracker` + post-stop fallback guard (`AsrAttemptPolicy`), and `AudioRoutingMonitor` BT SCO/BLE + telephony preemption/recovery.
+
+### Build & test results
+- `.\gradlew.bat testDebugUnitTest lintDebug :app:installDebug :app:installDebugAndroidTest "-Pksp.incremental=false" --no-configuration-cache`: **35 suites, 100 tests passed, 0 failed, 0 skipped; 0 lint errors**.
+- OnePlus 12 (`CPH2573`) Full Combined Suite: **35/35 passed** (`167.522s`).
+- OnePlus 12 Varied-Order Suite (`PhaseSSpike -> Phase4 -> Phase2`): **23/23 passed** (`139.446s`).
+- `dumpsys power`: `Wake Locks: size=0` (`0` Friday wakelocks); `dumpsys activity services`: FGS stopped cleanly; `REAL_SECRET_LEAKS=0`.
+
+### Next implementation step
+Execute Phase 3 (`P3-1`..`P3-8`): centralized Intelligence Orchestrator (`IntentRouter` L1–L4, `CapabilityRegistry`, typed `AgentTask`/`TaskStep` DAG `TaskPlanner` & `TaskExecutor`, `ConversationOrchestrator`, `ObservationEngine`/`ResultVerifier`, `AuthorizationEngine` with `BiometricPrompt`, `RecoveryCoordinator`, capability-driven `ModelRouter`).
+
 
