@@ -111,6 +111,39 @@ class ProviderConnectionTester @Inject constructor(
         return sanitizedResult
     }
 
+    /**
+     * Validates that [config] satisfies the specific capability required for [route]
+     * (e.g. text generation does not validate REALTIME_VOICE or TOOL_CALLING).
+     */
+    suspend fun testProviderForRoute(
+        config: ProviderConfig,
+        route: ModelRoute,
+        modelRouter: ModelRouter,
+        apiKeyOverride: String? = null
+    ): ProviderTestResult {
+        val capabilityReq = RouteSelectionRequest(
+            route = route,
+            requiresToolCalling = route == ModelRoute.TOOL_CALLING,
+            requiresVision = route == ModelRoute.VISION
+        )
+        if (!modelRouter.supportsRoute(config, capabilityReq)) {
+            return ProviderTestResult(
+                providerId = config.id,
+                providerName = config.name,
+                success = false,
+                latencyMs = 0L,
+                detail = "Model '${config.model}' (${config.type.shortLabel}) does not support ${route.label}."
+            )
+        }
+        val baseResult = testProvider(config, apiKeyOverride)
+        if (baseResult.success) {
+            modelRouter.recordSuccess(config.id, baseResult.latencyMs)
+        } else {
+            modelRouter.recordFailure(config.id, baseResult.detail)
+        }
+        return baseResult
+    }
+
     private suspend fun testWebSocketHandshake(
         provider: LlmProvider,
         config: ProviderConfig,

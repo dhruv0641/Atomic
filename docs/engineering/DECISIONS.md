@@ -30,3 +30,8 @@
 - **Problem:** OnePlus 12 `AiAi` supports `en-IN` offline (`INSTALLED`), `hi-IN` (`SUPPORTED_DOWNLOADABLE`), and `UNSUPPORTED` for `gu-IN`.
 - **Selected Approach:** `MultilingualAsrRouter` prioritizes verified `AiAi` -> installed local Sherpa pack (`filesDir/asr-models/<locale>`) -> streaming provider audio -> system `SpeechRecognizer`; Hinglish and Gujarati-English use `en-IN` `AiAi` + LLM code-switching normalization or native audio providers.
 
+## ADR-007: Closed-Loop Orchestration, Fail-Closed Biometrics & Degraded Tool Fallbacks
+- **Problem:** Direct tool invocation lacked typed DAG planning, live revision invalidation of approvals, post-execution verification, and biometric gating; blocking on `requiredPermissions` up front broke Dialer/Composer fallbacks when `CALL_PHONE`/`SEND_SMS` were ungranted.
+- **Selected Approach:** Wire all local and cloud tool execution through `ConversationOrchestrator` (`IntentRouter` -> `TaskPlanner` -> `TaskExecutor` -> `AuthorizationEngine` -> `ObservationEngine`/`ResultVerifier` -> `RecoveryCoordinator`), attach `AndroidBiometricAuthorizer` (`FragmentActivity`) failing closed when biometrics are required and unavailable, and allow `allowsDegradedPermissionExecution` on tools that handle per-argument permissions and intent fallbacks inside `prepare()`/`execute()`.
+- **Verification:** `111/111` unit tests (`39` suites), `lintDebug` `0` errors, `36/36` instrumented tests + `4/4` varied-order instrumented tests passing on OnePlus 12.
+

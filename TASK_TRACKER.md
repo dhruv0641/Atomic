@@ -15,15 +15,15 @@
 | **Orchestrator** | Codex Primary + Antigravity Fallback Overnight Runner & Tests | 5 | 5 | 100% | DONE |
 | **Phase 1 (P0)** | Voice Reliability, Mic Ownership, Quiet Speech, Gemini Metadata, Test Stability & Lint | 8 | 8 | 100% | DONE |
 | **Phase 2** | Unified Conversation Engine, Streaming ASR/TTS, Barge-In, Multilingual, BT/Telephony | 8 | 8 | 100% | DONE |
-| **Phase 3** | Centralized Intelligence Orchestrator, Intent Router, Planner, Auth, Verifier & Replanning | 0 | 8 | 0% | IN_PROGRESS |
-| **Phase 4** | Expanded Android & Application Control, OxygenOS Reliability & File/Email/System Flows | 0 | 7 | 0% | TODO |
+| **Phase 3** | Centralized Intelligence Orchestrator, Intent Router, Planner, Auth, Verifier & Replanning | 8 | 8 | 100% | DONE |
+| **Phase 4** | Expanded Android & Application Control, OxygenOS Reliability & File/Email/System Flows | 0 | 7 | 0% | IN_PROGRESS |
 | **Phase 5** | Personal Memory Upgrade, Hybrid Retrieval, Corrections, Task/Procedural Memory & Private Mode | 0 | 7 | 0% | TODO |
 | **Phase 6** | Vision, OCR (Latin/Devanagari/Gujarati), CameraX, MediaProjection & Document Intelligence | 0 | 7 | 0% | TODO |
 | **Phase 7** | Proactive Intelligence, Event-Driven Automations, WorkManager/Alarms & Briefings | 0 | 7 | 0% | TODO |
 | **Phase 8** | Local Intelligence Benchmarks (SM8650 CPU/GPU/NPU) & Resource-Aware Model Routing | 0 | 6 | 0% | TODO |
 | **Phase 9** | Companion Computer (OnePlus 12 ↔ Dell G15) Secure Pairing & Capability Protocol | 0 | 7 | 0% | TODO |
 | **Phase 10** | Production Hardening, 100-Scenario Eval Harness, Battery/Thermal Soak & Signed Release | 0 | 9 | 0% | TODO |
-| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **28** | **86** | **33%** | **IN_PROGRESS** |
+| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **36** | **86** | **42%** | **IN_PROGRESS** |
 
 > **Rule:** Mark a task `[x]` (`DONE`) **only** after code + build + test/device verification pass cleanly. Mark `[!]` (`BLOCKED`) if human action or unavailable hardware prevents completion, and continue independent tasks.
 
@@ -73,15 +73,15 @@
 
 ---
 
-## Phase 3 — Intelligence Orchestration (`0/8` — `0%`)
-- [ ] **P3-1:** Centralize layered `IntentRouter` (Layer 1 Immediate Control, Layer 2 Local Deterministic Fast Path, Layer 3 Local Semantic/Entity/Memory, Layer 4 Complex Reasoning). (`TODO`)
-- [ ] **P3-2:** Implement central `CapabilityRegistry` metadata contract (permissions, app dependencies, schemas, risk, offline flag, verification & fallback strategy) unifying local tools, plugins, and MCP tools. (`TODO`)
-- [ ] **P3-3:** Implement typed `AgentTask` / `TaskStep` DAG planner (`TaskPlanner`) and `TaskExecutor` supporting dependencies, deadlines, idempotency keys, and concurrent safe execution. (`TODO`)
-- [ ] **P3-4:** Implement `ConversationOrchestrator` closed-loop lifecycle (`Understand → Plan → Validate → Authorize → Observe → Execute → Observe → Verify → Recover/Complete`). (`TODO`)
-- [ ] **P3-5:** Implement `ObservationEngine` and `ResultVerifier` enforcing externally observable outcome evidence (never claiming "sent"/"created" from unverified tool return). (`TODO`)
-- [ ] **P3-6:** Strengthen `AuthorizationEngine` (`ConfirmationPolicy` + task ID/revision/recipient/digest/expiration binding + `BiometricPrompt` gating for sensitive/critical actions). (`TODO`)
-- [ ] **P3-7:** Implement live task revision & dynamic replanning (`RecoveryCoordinator` error taxonomy, bounded retries/replans, ambiguous outcome reconciliation, emergency stop invalidating approvals). (`TODO`)
-- [ ] **P3-8:** Build capability-driven `ModelRouter` with per-route provider selection, health checks, circuit breakers, token/cost accounting, spending limits, and strict local-to-cloud privacy boundary. (`TODO`)
+## Phase 3 — Intelligence Orchestration (`8/8` — `100%`)
+- [x] **P3-1:** Centralize layered `IntentRouter` (Layer 1 Immediate Control, Layer 2 Local Deterministic Fast Path, Layer 3 Local Semantic/Entity/Memory, Layer 4 Complex Reasoning). (`DONE`)
+- [x] **P3-2:** Implement central `CapabilityRegistry` metadata contract (permissions, app dependencies, schemas, risk, offline flag, verification & fallback strategy) unifying local tools, plugins, and MCP tools. (`DONE`)
+- [x] **P3-3:** Implement typed `AgentTask` / `TaskStep` DAG planner (`TaskPlanner`) and `TaskExecutor` supporting dependencies, deadlines, idempotency keys, and concurrent safe execution. (`DONE`)
+- [x] **P3-4:** Implement `ConversationOrchestrator` closed-loop lifecycle (`Understand → Plan → Validate → Authorize → Observe → Execute → Observe → Verify → Recover/Complete`). (`DONE`)
+- [x] **P3-5:** Implement `ObservationEngine` and `ResultVerifier` enforcing externally observable outcome evidence (never claiming "sent"/"created" from unverified tool return). (`DONE`)
+- [x] **P3-6:** Strengthen `AuthorizationEngine` (`ConfirmationPolicy` + task ID/revision/recipient/digest/expiration binding + `BiometricPrompt` gating for sensitive/critical actions). (`DONE`)
+- [x] **P3-7:** Implement live task revision & dynamic replanning (`RecoveryCoordinator` error taxonomy, bounded retries/replans, ambiguous outcome reconciliation, emergency stop invalidating approvals). (`DONE`)
+- [x] **P3-8:** Build capability-driven `ModelRouter` with per-route provider selection, health checks, circuit breakers, token/cost accounting, spending limits, and strict local-to-cloud privacy boundary. (`DONE`)
 
 ---
 

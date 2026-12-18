@@ -48,6 +48,7 @@ class SendSmsTool @Inject constructor(
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.SEND_SMS
     )
+    override val allowsDegradedPermissionExecution: Boolean = true
     override val timeoutMs: Long = 10_000L
 
     override suspend fun prepare(args: JsonObject): ToolPreparationResult {

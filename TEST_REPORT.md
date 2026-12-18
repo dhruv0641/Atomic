@@ -1,12 +1,33 @@
 # Friday Assistant — Test & Verification Report
 
-**Branch:** `impl/master-transformation` (`a3e76fd` + Phase 1 verified)
+**Branch:** `impl/master-transformation` (Phase 3 verified)
 **Target Device:** OnePlus 12 (`CPH2573`, Android 17 / SDK 37, `SM8650`)
 **Last Updated:** 2026-12-18
 
 ---
 
-## Latest Verification Run (Phase 2 Completed — 2026-12-18)
+## Latest Verification Run (Phase 3 Completed — 2026-12-18)
+
+| Check | Command | Result | Details |
+|---|---|---|---|
+| **Unit Tests (All 10 Modules)** | `.\gradlew.bat testDebugUnitTest "-Pksp.incremental=false" --no-configuration-cache --console=plain` | **PASS** | **39 test suites, 111 tests, 0 failed, 0 skipped** |
+| **Lint (All 10 Modules)** | `.\gradlew.bat lintDebug "-Pksp.incremental=false" --no-configuration-cache --console=plain` | **PASS** | **0 errors** across all 10 modules |
+| **Debug APK & AndroidTest Build** | `.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest :app:installDebug :app:installDebugAndroidTest "-Pksp.incremental=false" --no-configuration-cache` | **PASS** | In-place upgrade preserving app data & permissions |
+| **Instrumented (Full Combined Suite)** | `adb shell am instrument -w com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner` | **PASS** | **36/36 passed** across all 11 test classes (`168.5s`) |
+| **Instrumented (Varied Order)** | `Phase4WakeSystemInstrumentedTest#spokenStopPhrase...,Phase3ToolsAndConfirmationInstrumentedTest,Phase3OrchestratorInstrumentedTest` | **PASS** | **4/4 passed** (`8.018s`) |
+| **Device Service Audit** | `adb shell dumpsys activity services com.friday.assistant` | **PASS** | Only system-bound `FridayNotificationListenerService`; `FridayAssistantService` stopped cleanly |
+| **Logcat Secret Scan** | `adb logcat -d \| Select-String -Pattern "AIzaSy\|sk-proj-\|x-goog-api-key\|Authorization: Bearer"` | **PASS** | `SECRET_LEAKS=0` |
+
+### Phase 3 Verification Highlights
+1. **Closed-Loop Intelligence Orchestration (`ConversationOrchestrator`, `TaskPlanner`, `TaskExecutor`):** Chained Layer 2/Layer 3 local plans, cloud tool calls, DAG dependency validation, `ResourceLock` serialization, and live task state wired through `VoiceConversationController` (`activeTask`, `lastRouteDecision`).
+2. **Outcome Verification & Recovery (`ObservationEngine`, `ResultVerifier`, `RecoveryCoordinator`):** External pre/post observations + `OutcomeStage` taxonomy never inflate `HANDED_OFF` intents into `DELIVERED`, reconcile non-idempotent ambiguous errors first, and invalidate action-bound approvals on `taskRevision` bump or emergency stop.
+3. **Biometric & Policy Enforcement (`AuthorizationEngine`, `AndroidBiometricAuthorizer`):** Real `BiometricPrompt` (`BIOMETRIC_STRONG or DEVICE_CREDENTIAL`) on `FragmentActivity` (`MainActivity`), failing closed if unavailable when `requireBiometricForSensitiveActions = true`; Settings toggle exposed in `SettingsScreen`.
+4. **Degraded Permission Tools (`CallContactTool`, `SendSmsTool`, `CalendarTool`):** Preserved Dialer/Composer/Insert fallback when `READ_CONTACTS`/`CALL_PHONE`/`SEND_SMS`/`READ_CALENDAR` are absent via `FridayTool.allowsDegradedPermissionExecution`.
+5. **Capability-Driven `ModelRouter`:** Route-aware selection, circuit breakers, spending caps, and strict Private Mode / `localOnlyPrivacyEnforced` cloud blocking verified by `ModelRouterTest` & `Phase3OrchestratorInstrumentedTest`.
+
+---
+
+## Historical Run (Phase 2 Completed — 2026-12-18)
 
 | Check | Command | Result | Details |
 |---|---|---|---|

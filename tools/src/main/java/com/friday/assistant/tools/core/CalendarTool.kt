@@ -52,6 +52,7 @@ class CalendarTool @Inject constructor(
     override val riskLevel: RiskLevel = RiskLevel.READ
     override val actionCategory: ActionCategory = ActionCategory.READ_INFO
     override val requiredPermissions: List<String> = listOf(Manifest.permission.READ_CALENDAR)
+    override val allowsDegradedPermissionExecution: Boolean = true
     override val timeoutMs: Long = 5_000L
 
     override suspend fun execute(args: JsonObject): ToolExecutionResult = withContext(Dispatchers.IO) {

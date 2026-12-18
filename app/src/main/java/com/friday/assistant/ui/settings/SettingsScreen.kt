@@ -558,6 +558,12 @@ fun SettingsScreen(
                 ) {
                     viewModel.updateConfirmationRules(rules.copy(allowVoiceConfirmationAfterReadback = it))
                 }
+                RuleSwitchRow(
+                    "Require biometric / device lock for high-risk actions",
+                    rules.requireBiometricForSensitiveActions
+                ) {
+                    viewModel.updateConfirmationRules(rules.copy(requireBiometricForSensitiveActions = it))
+                }
             }
         }
 

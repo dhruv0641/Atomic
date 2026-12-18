@@ -58,7 +58,16 @@ data class ConfirmationRules(
     val confirmMessages: Boolean = true,
     val confirmPosts: Boolean = true,
     val confirmDeletes: Boolean = true,
-    val allowVoiceConfirmationAfterReadback: Boolean = true
+    val allowVoiceConfirmationAfterReadback: Boolean = true,
+    val requireBiometricForSensitiveActions: Boolean = false
+)
+
+@Serializable
+data class RouteBudgetConfig(
+    val dailySpendCapUsd: Double = 2.0,
+    val monthlySpendCapUsd: Double = 20.0,
+    val localOnlyPrivacyEnforced: Boolean = false,
+    val preferLocalRoutesWhenAvailable: Boolean = true
 )
 
 @Serializable
@@ -80,6 +89,8 @@ data class FridaySettings(
     val assistantName: String = "Friday",
     val personalityPrompt: String = "Concise, calm, practical personal assistant.",
     val confirmationRules: ConfirmationRules = ConfirmationRules(),
+    val routeBindings: Map<String, String> = emptyMap(),
+    val routeBudget: RouteBudgetConfig = RouteBudgetConfig(),
     val screenControlAllowlist: Set<String> = emptySet(),
     val memoryEnabled: Boolean = true,
     val privateMode: Boolean = false,

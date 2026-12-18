@@ -11,24 +11,33 @@ import com.friday.assistant.core.memory.MemoryStore
 import com.friday.assistant.core.memory.NoOpMemoryStore
 import com.friday.assistant.core.metrics.LatencyStage
 import com.friday.assistant.core.metrics.LatencyTracker
+import com.friday.assistant.core.orchestration.AgentTask
+import com.friday.assistant.core.orchestration.TaskStatus
+import com.friday.assistant.core.orchestration.TaskStep
 import com.friday.assistant.core.safety.ActionCategory
+import com.friday.assistant.core.safety.AuthorizationBinding
 import com.friday.assistant.core.safety.ConfirmationDecision
 import com.friday.assistant.core.safety.ConfirmationPolicy
 import com.friday.assistant.core.safety.ConfirmationRequest
 import com.friday.assistant.core.safety.ConfirmationSource
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.providers.FailoverProviderCoordinator
+import com.friday.assistant.providers.ModelRouter
 import com.friday.assistant.providers.PcmResampler
 import com.friday.assistant.providers.ProviderEvent
+import com.friday.assistant.providers.RouteSelectionDecision
 import com.friday.assistant.settings.FridaySettings
 import com.friday.assistant.settings.ProviderRepository
 import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.SettingsRepository
 import com.friday.assistant.tools.FridayTool
+import com.friday.assistant.tools.ToolCandidate
 import com.friday.assistant.tools.ToolExecutionResult
 import com.friday.assistant.tools.ToolRegistry
-import com.friday.assistant.tools.router.FastPathMatch
-import com.friday.assistant.tools.router.FastPathRouter
+import com.friday.assistant.tools.router.ImmediateControlAction
+import com.friday.assistant.tools.router.IntentLayer
+import com.friday.assistant.tools.router.IntentRouteDecision
+import com.friday.assistant.tools.router.IntentStepSpec
 import com.friday.assistant.wake.SherpaSileroVad
 import com.friday.assistant.wake.WakeWordEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -134,8 +143,44 @@ class VoiceConversationController @Inject constructor(
     private val auditLogger: AuditLogger,
     private val wakeWordEngine: WakeWordEngine,
     private val memoryStore: MemoryStore,
-    private val audioSessionManager: AudioSessionManager
+    private val audioSessionManager: AudioSessionManager,
+    private val conversationOrchestrator: ConversationOrchestrator
 ) {
+    constructor(
+        context: Context,
+        coordinator: FailoverProviderCoordinator,
+        settingsRepository: SettingsRepository,
+        providerRepository: ProviderRepository,
+        sileroVad: SherpaSileroVad,
+        liveAsrSession: LiveAsrSession,
+        ttsSpeechEngine: TtsSpeechEngine,
+        toolRegistry: ToolRegistry,
+        latencyTracker: LatencyTracker,
+        auditLogger: AuditLogger,
+        wakeWordEngine: WakeWordEngine,
+        memoryStore: MemoryStore,
+        audioSessionManager: AudioSessionManager
+    ) : this(
+        context = context,
+        coordinator = coordinator,
+        settingsRepository = settingsRepository,
+        providerRepository = providerRepository,
+        sileroVad = sileroVad,
+        liveAsrSession = liveAsrSession,
+        ttsSpeechEngine = ttsSpeechEngine,
+        toolRegistry = toolRegistry,
+        latencyTracker = latencyTracker,
+        auditLogger = auditLogger,
+        wakeWordEngine = wakeWordEngine,
+        memoryStore = memoryStore,
+        audioSessionManager = audioSessionManager,
+        conversationOrchestrator = ConversationOrchestrator.createDefaultForLegacyWiring(
+            toolRegistry = toolRegistry,
+            modelRouter = ModelRouter(providerRepository),
+            auditLogger = auditLogger
+        )
+    )
+
     constructor(
         context: Context,
         coordinator: FailoverProviderCoordinator,
@@ -239,6 +284,8 @@ class VoiceConversationController @Inject constructor(
     private val _uiState = MutableStateFlow(ConversationUiState())
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
     val engineSnapshot: StateFlow<VoiceEngineSnapshot> = stateMachine.snapshot
+    val activeTask: StateFlow<AgentTask?> = conversationOrchestrator.activeTask
+    val lastRouteDecision: StateFlow<IntentRouteDecision?> = conversationOrchestrator.lastRouteDecision
 
     private var asrJob: Job? = null
     private val conversationActive = AtomicBoolean(false)
@@ -601,30 +648,59 @@ class VoiceConversationController @Inject constructor(
         val clean = rawUtterance.trim()
         if (clean.isEmpty()) return
 
-        if (isStopPhrase(clean)) {
-            appendOrUpdateTranscript(
-                isUser = true,
-                delta = clean,
-                isFinal = true,
-                replaceStreaming = fromVoice
-            )
-            interrupt()
-            auditLogger.log(
-                AuditEvent(
-                    category = "VOICE",
-                    action = "SPOKEN_STOP",
-                    summary = "Stopped active turn via stop command ($triggerSource)",
-                    riskLevel = RiskLevel.LOW,
-                    outcome = "SUCCESS"
-                )
-            )
-            if (!fromVoice) {
-                appendOrUpdateTranscript(isUser = false, delta = "Stopped.", isFinal = true, replaceStreaming = false)
+        val immediateCheck = conversationOrchestrator.classifyIntent(clean)
+        if (immediateCheck is IntentRouteDecision.ImmediateControl) {
+            when (immediateCheck.action) {
+                ImmediateControlAction.EMERGENCY_STOP -> {
+                    appendOrUpdateTranscript(
+                        isUser = true,
+                        delta = clean,
+                        isFinal = true,
+                        replaceStreaming = fromVoice
+                    )
+                    conversationOrchestrator.emergencyStopAll("Voice emergency stop ($triggerSource)")
+                    interrupt()
+                    if (!fromVoice) {
+                        appendOrUpdateTranscript(
+                            isUser = false,
+                            delta = "Emergency stop activated. Pending actions cleared.",
+                            isFinal = true,
+                            replaceStreaming = false
+                        )
+                    }
+                    _uiState.update { it.copy(statusNote = "Emergency stop activated") }
+                    return
+                }
+                ImmediateControlAction.STOP_ALL -> {
+                    appendOrUpdateTranscript(
+                        isUser = true,
+                        delta = clean,
+                        isFinal = true,
+                        replaceStreaming = fromVoice
+                    )
+                    interrupt()
+                    auditLogger.log(
+                        AuditEvent(
+                            category = "VOICE",
+                            action = "SPOKEN_STOP",
+                            summary = "Stopped active turn via stop command ($triggerSource)",
+                            riskLevel = RiskLevel.LOW,
+                            outcome = "SUCCESS"
+                        )
+                    )
+                    if (!fromVoice) {
+                        appendOrUpdateTranscript(isUser = false, delta = "Stopped.", isFinal = true, replaceStreaming = false)
+                    }
+                    _uiState.update {
+                        it.copy(statusNote = if (fromVoice) "Stopped by voice" else "Stopped by command")
+                    }
+                    return
+                }
+                ImmediateControlAction.MUTE_AUDIO,
+                ImmediateControlAction.UNMUTE_AUDIO,
+                ImmediateControlAction.PAUSE_MEDIA,
+                ImmediateControlAction.RESUME_MEDIA -> Unit // Handled below as local deterministic plan
             }
-            _uiState.update {
-                it.copy(statusNote = if (fromVoice) "Stopped by voice" else "Stopped by command")
-            }
-            return
         }
 
         if (_uiState.value.voiceState == VoiceState.SPEAKING) {
@@ -680,25 +756,81 @@ class VoiceConversationController @Inject constructor(
         }
         contextTracker.recordTurn(isUser = true, text = clean)
 
-        val fastMatch = FastPathRouter.route(resolvedPrompt)
-        if (fastMatch != null) {
-            transitionStage(VoiceStage.EXECUTING, reason = "Fast path: ${fastMatch.displaySummary}")
+        val routeDecision = when (val routed = conversationOrchestrator.classifyIntent(resolvedPrompt)) {
+            is IntentRouteDecision.ImmediateControl -> immediateControlToLocalPlan(routed) ?: routed
+            else -> routed
+        }
+
+        if (routeDecision is IntentRouteDecision.LocalActionPlan) {
+            val layerLabel = if (routeDecision.layer == IntentLayer.LAYER_2_LOCAL_DETERMINISTIC) {
+                "Fast Path • 0 cloud calls"
+            } else {
+                "Local Semantic • 0 cloud calls"
+            }
+            val summaryText = routeDecision.steps.joinToString(" -> ") { it.summary }
+            transitionStage(VoiceStage.EXECUTING, reason = "Local plan: $summaryText")
             _uiState.update {
                 it.copy(
                     voiceState = VoiceState.THINKING,
                     errorBanner = null,
-                    lastPathLabel = "Fast Path • 0 cloud calls",
-                    statusNote = "Running locally: ${fastMatch.displaySummary}"
+                    lastPathLabel = layerLabel,
+                    statusNote = "Running locally: $summaryText"
                 )
             }
             if (fromVoice) {
-                executeFastPathMatch(fastMatch, speakSummary = true)
+                executeLocalPlanViaOrchestrator(routeDecision, speakSummary = true)
             } else {
                 scope.launch {
-                    executeFastPathMatch(fastMatch, speakSummary = false)
+                    executeLocalPlanViaOrchestrator(routeDecision, speakSummary = false)
                 }
             }
             return
+        }
+
+        val settings = settingsRepository.settings.first()
+        if (routeDecision is IntentRouteDecision.ComplexReasoning) {
+            when (val modelDecision = conversationOrchestrator.selectCloudOrLocalRoute(routeDecision, settings)) {
+                is RouteSelectionDecision.Blocked -> {
+                    val privacyOrBudgetBlocked = settings.privateMode ||
+                        settings.routeBudget.localOnlyPrivacyEnforced ||
+                        routeDecision.privacySensitive ||
+                        modelDecision.reason.contains("cap", ignoreCase = true) ||
+                        modelDecision.reason.contains("circuit", ignoreCase = true)
+                    if (privacyOrBudgetBlocked) {
+                        auditLogger.log(
+                            AuditEvent(
+                                category = "PRIVACY_OR_BUDGET",
+                                action = modelDecision.route.name,
+                                summary = modelDecision.reason,
+                                riskLevel = RiskLevel.LOW,
+                                outcome = "BLOCKED"
+                            )
+                        )
+                        appendOrUpdateTranscript(
+                            isUser = false,
+                            delta = modelDecision.reason,
+                            isFinal = true,
+                            replaceStreaming = false
+                        )
+                        if (fromVoice) {
+                            _uiState.update { it.copy(voiceState = VoiceState.SPEAKING, statusNote = "Local-only notice") }
+                            speechOutputEngine.speakSingleAndAwait(modelDecision.reason, settings)
+                        }
+                        transitionStage(VoiceStage.STANDBY, reason = modelDecision.reason)
+                        _uiState.update {
+                            it.copy(
+                                voiceState = VoiceState.IDLE,
+                                errorBanner = modelDecision.reason,
+                                lastPathLabel = "Local Policy • Blocked Cloud",
+                                statusNote = "Ready"
+                            )
+                        }
+                        return
+                    }
+                }
+                is RouteSelectionDecision.LocalSelected,
+                is RouteSelectionDecision.CloudSelected -> Unit
+            }
         }
 
         val ready = ensureActiveSessionConnected()
@@ -1278,37 +1410,123 @@ class VoiceConversationController @Inject constructor(
             coordinator.sendToolResult(call.callId, missingJson)
             return
         }
-        val result = executeToolWithSafetyGate(
-            tool = tool,
-            initialArgs = call.arguments,
-            sourceLabel = "CLOUD_TOOL",
-            speakResult = false
-        )
-        coordinator.sendToolResult(call.callId, result.outputJson)
+        val outputJson = toolGateMutex.withLock {
+            val settings = settingsRepository.settings.first()
+            val taskToken = UUID.randomUUID().toString()
+            stateMachine.registerBackgroundTask(
+                ActiveTaskSummary(
+                    turnId = stateMachine.current.turnId,
+                    taskId = taskToken,
+                    label = call.name,
+                    cancelableOnBargeIn = false
+                )
+            )
+            val report = try {
+                conversationOrchestrator.executeCloudToolCall(
+                    callId = call.callId,
+                    toolName = call.name,
+                    arguments = call.arguments,
+                    settings = settings,
+                    gateway = buildOrchestratorGateway(settings)
+                )
+            } finally {
+                stateMachine.completeBackgroundTask(taskToken)
+            }
+            val stepResult = report.stepOutputs[call.callId]
+            if (report.task.status == TaskStatus.CANCELLED) {
+                appendOrUpdateTranscript(
+                    isUser = false,
+                    delta = report.spokenSummary,
+                    isFinal = true,
+                    replaceStreaming = false
+                )
+                transitionStage(VoiceStage.STANDBY, reason = "Cloud tool cancelled")
+                _uiState.update {
+                    it.copy(
+                        voiceState = VoiceState.IDLE,
+                        pendingConfirmation = null,
+                        statusNote = "Cancelled"
+                    )
+                }
+            } else if (!report.overallSuccess && stepResult == null) {
+                appendOrUpdateTranscript(
+                    isUser = false,
+                    delta = report.spokenSummary,
+                    isFinal = true,
+                    replaceStreaming = false
+                )
+                transitionStage(VoiceStage.STANDBY, reason = "Cloud tool blocked/failed")
+                _uiState.update {
+                    it.copy(
+                        voiceState = VoiceState.IDLE,
+                        pendingConfirmation = null,
+                        statusNote = "Ready"
+                    )
+                }
+            }
+            stepResult?.outputJson ?: buildJsonObject {
+                put("success", false)
+                put("cancelledByUser", report.task.status == TaskStatus.CANCELLED)
+                put("error", report.spokenSummary)
+            }.toString()
+        }
+        coordinator.sendToolResult(call.callId, outputJson)
     }
 
-    private suspend fun executeFastPathMatch(
-        match: FastPathMatch,
+    private suspend fun executeLocalPlanViaOrchestrator(
+        decision: IntentRouteDecision.LocalActionPlan,
         speakSummary: Boolean
     ) {
-        val tool = toolRegistry.findTool(match.toolName)
-        if (tool == null) {
-            transitionStage(VoiceStage.STANDBY, reason = "Tool unavailable")
+        val report = toolGateMutex.withLock {
+            val settings = settingsRepository.settings.first()
+            val taskToken = UUID.randomUUID().toString()
+            stateMachine.registerBackgroundTask(
+                ActiveTaskSummary(
+                    turnId = stateMachine.current.turnId,
+                    taskId = taskToken,
+                    label = decision.steps.firstOrNull()?.capabilityId ?: "local_plan",
+                    cancelableOnBargeIn = false
+                )
+            )
+            val execReport = try {
+                conversationOrchestrator.executeLocalIntent(
+                    decision = decision,
+                    settings = settings,
+                    gateway = buildOrchestratorGateway(settings)
+                ) { updatedTask ->
+                    _uiState.update { state ->
+                        val activeStep = updatedTask.steps.firstOrNull { !it.status.isTerminal }
+                        if (activeStep != null) {
+                            state.copy(statusNote = "Running ${activeStep.capability}...")
+                        } else state
+                    }
+                }
+            } finally {
+                stateMachine.completeBackgroundTask(taskToken)
+            }
+
+            appendOrUpdateTranscript(
+                isUser = false,
+                delta = execReport.spokenSummary,
+                isFinal = true,
+                replaceStreaming = false
+            )
+            if (speakSummary) {
+                transitionStage(VoiceStage.SPEAKING, reason = "Speaking local action result")
+                _uiState.update { it.copy(voiceState = VoiceState.SPEAKING, statusNote = "Speaking...") }
+                speechOutputEngine.speakSingleAndAwait(execReport.spokenSummary, settings)
+            }
+            transitionStage(VoiceStage.STANDBY, reason = "Local task complete (${execReport.task.status})")
             _uiState.update {
                 it.copy(
                     voiceState = VoiceState.IDLE,
-                    errorBanner = "Tool '${match.toolName}' unavailable.",
-                    statusNote = "Ready"
+                    pendingConfirmation = null,
+                    statusNote = if (execReport.task.status == TaskStatus.CANCELLED) "Cancelled" else "Ready"
                 )
             }
-            return
+            execReport
         }
-        val result = executeToolWithSafetyGate(
-            tool = tool,
-            initialArgs = match.args,
-            sourceLabel = "FAST_PATH",
-            speakResult = speakSummary
-        )
+
         val startMs = endOfSpeechElapsedMs.get()
         if (startMs > 0L) {
             val localMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
@@ -1318,181 +1536,96 @@ class VoiceConversationController @Inject constructor(
         if (_uiState.value.isSessionActive && _uiState.value.voiceState == VoiceState.IDLE) {
             scheduleIdleDisconnectIfNeeded()
         }
-        SafeLog.i(TAG, "Fast-path executed ${tool.name}: success=${result.success}")
+        SafeLog.i(TAG, "Orchestrator local task ${report.task.id}: status=${report.task.status}")
     }
 
-    private suspend fun executeToolWithSafetyGate(
-        tool: FridayTool,
-        initialArgs: JsonObject,
-        sourceLabel: String,
-        speakResult: Boolean
-    ): ToolExecutionResult = toolGateMutex.withLock {
-        val settings = settingsRepository.settings.first()
-        var currentArgs = initialArgs
-        var prep = tool.prepare(currentArgs)
-
-        if (!prep.readyToConfirmOrExecute && prep.candidates.isNotEmpty()) {
-            val candidateResult = awaitDisambiguationCandidate(
-                tool = tool,
-                summary = prep.confirmationSummary,
-                readBackPrompt = prep.readBackPrompt,
-                candidates = prep.candidates,
-                settings = settings
-            )
-            if (candidateResult == null) {
-                auditLogger.log(
-                    AuditEvent(
-                        category = "TOOL",
-                        action = tool.name,
-                        summary = "Cancelled during disambiguation ($sourceLabel)",
-                        riskLevel = tool.riskLevel,
-                        outcome = "CANCELLED"
-                    )
-                )
-                appendOrUpdateTranscript(
-                    isUser = false,
-                    delta = "Cancelled ${tool.name}.",
-                    isFinal = true,
-                    replaceStreaming = false
-                )
-                transitionStage(VoiceStage.STANDBY, reason = "Cancelled disambiguation")
-                _uiState.update { it.copy(voiceState = VoiceState.IDLE, pendingConfirmation = null, statusNote = "Cancelled") }
-                return@withLock ToolExecutionResult(
-                    success = false,
-                    outputJson = """{"success":false,"cancelledByUser":true}""",
-                    spokenSummary = "Cancelled."
-                )
+    private fun buildOrchestratorGateway(settings: FridaySettings): StepAuthorizationGateway =
+        object : StepAuthorizationGateway {
+            override suspend fun chooseCandidate(
+                task: AgentTask,
+                step: TaskStep,
+                tool: FridayTool,
+                summary: String?,
+                readBackPrompt: String?,
+                candidates: List<ToolCandidate>
+            ): ToolCandidate? {
+                val chosen = awaitDisambiguationCandidate(
+                    tool = tool,
+                    summary = summary,
+                    readBackPrompt = readBackPrompt,
+                    candidates = candidates,
+                    settings = settings
+                ) ?: return null
+                return candidates.firstOrNull { it.id == chosen.id }
             }
-            currentArgs = candidateResult.patchedArgs
-            prep = tool.prepare(currentArgs)
+
+            override suspend fun requestConfirmation(
+                task: AgentTask,
+                step: TaskStep,
+                tool: FridayTool,
+                binding: AuthorizationBinding,
+                readBackPrompt: String
+            ): Pair<ConfirmationSource, String?>? =
+                awaitRawConfirmationResponse(
+                    tool = tool,
+                    summary = binding.summary,
+                    readBackPrompt = readBackPrompt,
+                    settings = settings
+                )
         }
 
-        if (!prep.readyToConfirmOrExecute) {
-            val msg = prep.failureMessage ?: "Unable to prepare ${tool.name}."
-            auditLogger.log(
-                AuditEvent(
-                    category = "TOOL",
-                    action = tool.name,
-                    summary = "$msg ($sourceLabel)",
-                    riskLevel = tool.riskLevel,
-                    outcome = "PREPARE_FAILED"
-                )
+    private fun immediateControlToLocalPlan(
+        control: IntentRouteDecision.ImmediateControl
+    ): IntentRouteDecision.LocalActionPlan? {
+        val spec = when (control.action) {
+            ImmediateControlAction.MUTE_AUDIO -> IntentStepSpec(
+                capabilityId = "control_volume",
+                arguments = buildJsonObject {
+                    put("action", "mute")
+                    put("stream", "media")
+                },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                summary = "Mute audio",
+                confidence = 1.0f
             )
-            appendOrUpdateTranscript(isUser = false, delta = msg, isFinal = true, replaceStreaming = false)
-            if (speakResult) {
-                speechOutputEngine.speakSingleAndAwait(msg, settings)
-            }
-            transitionStage(VoiceStage.STANDBY, reason = "Tool prepare failed")
-            _uiState.update { it.copy(voiceState = VoiceState.IDLE, pendingConfirmation = null, statusNote = "Ready") }
-            return@withLock ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", msg)
-                }.toString(),
-                spokenSummary = msg
+            ImmediateControlAction.UNMUTE_AUDIO -> IntentStepSpec(
+                capabilityId = "control_volume",
+                arguments = buildJsonObject {
+                    put("action", "unmute")
+                    put("stream", "media")
+                },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                summary = "Unmute audio",
+                confidence = 1.0f
             )
+            ImmediateControlAction.PAUSE_MEDIA -> IntentStepSpec(
+                capabilityId = "control_media",
+                arguments = buildJsonObject { put("action", "pause") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                summary = "Pause media",
+                confidence = 1.0f
+            )
+            ImmediateControlAction.RESUME_MEDIA -> IntentStepSpec(
+                capabilityId = "control_media",
+                arguments = buildJsonObject { put("action", "play") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                summary = "Resume media",
+                confidence = 1.0f
+            )
+            ImmediateControlAction.STOP_ALL,
+            ImmediateControlAction.EMERGENCY_STOP -> return null
         }
-
-        val rules = settings.confirmationRules
-        val needsConfirmation = prep.forceConfirmation || ConfirmationPolicy.requiresConfirmation(
-            category = tool.actionCategory,
-            riskLevel = tool.riskLevel,
-            confirmCalls = rules.confirmCalls,
-            confirmMessages = rules.confirmMessages,
-            confirmPosts = rules.confirmPosts,
-            confirmDeletes = rules.confirmDeletes
+        return IntentRouteDecision.LocalActionPlan(
+            layer = IntentLayer.LAYER_1_IMMEDIATE_CONTROL,
+            steps = listOf(spec),
+            normalizedUtterance = control.normalizedUtterance,
+            confidence = 1.0f,
+            rationale = "Immediate local media/audio control"
         )
-
-        if (needsConfirmation) {
-            val summary = prep.confirmationSummary ?: tool.description
-            val readBackPrompt = prep.readBackPrompt ?: "Confirm: $summary. Say yes or tap Confirm."
-            val decision = awaitExplicitConfirmation(
-                tool = tool,
-                summary = summary,
-                readBackPrompt = readBackPrompt,
-                settings = settings
-            )
-            if (decision !is ConfirmationDecision.Approved) {
-                val reason = (decision as? ConfirmationDecision.Rejected)?.reason ?: "Cancelled"
-                auditLogger.log(
-                    AuditEvent(
-                        category = "CONFIRMATION",
-                        action = tool.name,
-                        summary = "$summary — rejected: $reason",
-                        riskLevel = tool.riskLevel,
-                        outcome = "REJECTED"
-                    )
-                )
-                val cancelledText = "Cancelled: $summary"
-                appendOrUpdateTranscript(isUser = false, delta = cancelledText, isFinal = true, replaceStreaming = false)
-                if (speakResult) {
-                    speechOutputEngine.speakSingleAndAwait("Cancelled.", settings)
-                }
-                transitionStage(VoiceStage.STANDBY, reason = "Confirmation rejected")
-                _uiState.update { it.copy(voiceState = VoiceState.IDLE, pendingConfirmation = null, statusNote = "Cancelled") }
-                return@withLock ToolExecutionResult(
-                    success = false,
-                    outputJson = buildJsonObject {
-                        put("success", false)
-                        put("cancelledByUser", true)
-                        put("reason", reason)
-                    }.toString(),
-                    spokenSummary = "Cancelled."
-                )
-            }
-        }
-
-        transitionStage(VoiceStage.EXECUTING, reason = "Executing ${tool.name}")
-        val taskId = UUID.randomUUID().toString()
-        stateMachine.registerBackgroundTask(
-            ActiveTaskSummary(
-                turnId = stateMachine.current.turnId,
-                taskId = taskId,
-                label = tool.name,
-                cancelableOnBargeIn = false
-            )
-        )
-        val result = try {
-            withTimeoutOrNull(tool.timeoutMs) {
-                tool.execute(prep.resolvedArgs)
-            } ?: ToolExecutionResult(
-                success = false,
-                outputJson = """{"success":false,"error":"Tool timed out"}""",
-                spokenSummary = "${tool.name} timed out."
-            )
-        } finally {
-            stateMachine.completeBackgroundTask(taskId)
-        }
-        val verification = runCatching { tool.verify(result) }.getOrNull()
-
-        auditLogger.log(
-            AuditEvent(
-                category = "TOOL",
-                action = tool.name,
-                summary = "$sourceLabel: ${result.spokenSummary}" +
-                    (verification?.let { " [verified=${it.verified}]" } ?: ""),
-                riskLevel = tool.riskLevel,
-                outcome = if (result.success) "SUCCESS" else "FAILED"
-            )
-        )
-
-        if (sourceLabel == "FAST_PATH") {
-            appendOrUpdateTranscript(
-                isUser = false,
-                delta = result.spokenSummary,
-                isFinal = true,
-                replaceStreaming = false
-            )
-            if (speakResult) {
-                transitionStage(VoiceStage.SPEAKING, reason = "Speaking fast-path result")
-                _uiState.update { it.copy(voiceState = VoiceState.SPEAKING, statusNote = "Speaking...") }
-                speechOutputEngine.speakSingleAndAwait(result.spokenSummary, settings)
-            }
-            transitionStage(VoiceStage.STANDBY, reason = "Fast path complete")
-            _uiState.update { it.copy(voiceState = VoiceState.IDLE, statusNote = "Ready") }
-        }
-        result
     }
 
     private suspend fun awaitDisambiguationCandidate(
@@ -1555,12 +1688,12 @@ class VoiceConversationController @Inject constructor(
         }
     }
 
-    private suspend fun awaitExplicitConfirmation(
+    private suspend fun awaitRawConfirmationResponse(
         tool: FridayTool,
         summary: String,
         readBackPrompt: String,
         settings: FridaySettings
-    ): ConfirmationDecision {
+    ): Pair<ConfirmationSource, String?>? {
         val deferred = CompletableDeferred<GateDecision>()
         activeGateDeferred = deferred
         val confirmId = UUID.randomUUID().toString()
@@ -1653,23 +1786,8 @@ class VoiceConversationController @Inject constructor(
 
             val finalDecision = withTimeoutOrNull(CONFIRMATION_TIMEOUT_MS) { deferred.await() }
             return when (finalDecision) {
-                is GateDecision.Confirmed -> {
-                    val readBackDone = finalDecision.source == ConfirmationSource.ON_SCREEN_BUTTON ||
-                        (_uiState.value.pendingConfirmation?.readBackCompleted == true)
-                    ConfirmationPolicy.evaluateConfirmation(
-                        request = ConfirmationRequest(
-                            actionCategory = tool.actionCategory,
-                            riskLevel = tool.riskLevel,
-                            summary = summary,
-                            readBackCompleted = readBackDone,
-                            isAssistantSpeaking = speechOutputEngine.isTtsSpeaking
-                        ),
-                        source = finalDecision.source,
-                        spokenPhrase = finalDecision.spokenPhrase
-                    )
-                }
-                is GateDecision.Rejected -> ConfirmationDecision.Rejected(finalDecision.reason)
-                else -> ConfirmationDecision.Rejected("Confirmation timed out")
+                is GateDecision.Confirmed -> finalDecision.source to finalDecision.spokenPhrase
+                else -> null
             }
         } finally {
             voiceListenJob?.cancel()

@@ -46,6 +46,7 @@ class CallContactTool @Inject constructor(
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.CALL_PHONE
     )
+    override val allowsDegradedPermissionExecution: Boolean = true
     override val timeoutMs: Long = 10_000L
 
     override suspend fun prepare(args: JsonObject): ToolPreparationResult {
