@@ -16,14 +16,14 @@
 | **Phase 1 (P0)** | Voice Reliability, Mic Ownership, Quiet Speech, Gemini Metadata, Test Stability & Lint | 8 | 8 | 100% | DONE |
 | **Phase 2** | Unified Conversation Engine, Streaming ASR/TTS, Barge-In, Multilingual, BT/Telephony | 8 | 8 | 100% | DONE |
 | **Phase 3** | Centralized Intelligence Orchestrator, Intent Router, Planner, Auth, Verifier & Replanning | 8 | 8 | 100% | DONE |
-| **Phase 4** | Expanded Android & Application Control, OxygenOS Reliability & File/Email/System Flows | 0 | 7 | 0% | IN_PROGRESS |
-| **Phase 5** | Personal Memory Upgrade, Hybrid Retrieval, Corrections, Task/Procedural Memory & Private Mode | 0 | 7 | 0% | TODO |
+| **Phase 4** | Expanded Android & Application Control, OxygenOS Reliability & File/Email/System Flows | 7 | 7 | 100% | DONE |
+| **Phase 5** | Personal Memory Upgrade, Hybrid Retrieval, Corrections, Task/Procedural Memory & Private Mode | 0 | 7 | 0% | IN_PROGRESS |
 | **Phase 6** | Vision, OCR (Latin/Devanagari/Gujarati), CameraX, MediaProjection & Document Intelligence | 0 | 7 | 0% | TODO |
 | **Phase 7** | Proactive Intelligence, Event-Driven Automations, WorkManager/Alarms & Briefings | 0 | 7 | 0% | TODO |
 | **Phase 8** | Local Intelligence Benchmarks (SM8650 CPU/GPU/NPU) & Resource-Aware Model Routing | 0 | 6 | 0% | TODO |
 | **Phase 9** | Companion Computer (OnePlus 12 ↔ Dell G15) Secure Pairing & Capability Protocol | 0 | 7 | 0% | TODO |
 | **Phase 10** | Production Hardening, 100-Scenario Eval Harness, Battery/Thermal Soak & Signed Release | 0 | 9 | 0% | TODO |
-| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **36** | **86** | **42%** | **IN_PROGRESS** |
+| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **43** | **86** | **50%** | **IN_PROGRESS** |
 
 > **Rule:** Mark a task `[x]` (`DONE`) **only** after code + build + test/device verification pass cleanly. Mark `[!]` (`BLOCKED`) if human action or unavailable hardware prevents completion, and continue independent tasks.
 
@@ -85,14 +85,14 @@
 
 ---
 
-## Phase 4 — Android & Application Control (`0/7` — `0%`)
-- [ ] **P4-1:** Expand device & system tools (connectivity status/settings intents, display/brightness, battery/storage/diagnostics, contacts disambiguation, calendar conflict detection, sharing). (`TODO`)
-- [ ] **P4-2:** Implement full Storage Access Framework / MediaStore file management (`search`, `open`, `copy`, `rename`, `organize`, confirmed `delete` + PDF discovery for workflows like "find PDF downloaded yesterday"). (`TODO`)
-- [ ] **P4-3:** Upgrade email & communication workflows (authorized Gmail/OAuth or intent draft/attach/send separation + WhatsApp/SMS/Call confirmation binding). (`TODO`)
-- [ ] **P4-4:** Enhance `NotificationStore` / `NotificationExtractor` prioritization, grouping, summarization, dismissal, and action-bound `RemoteInput` verification. (`TODO`)
-- [ ] **P4-5:** Upgrade `ScreenAutomationEngine` to semantic-selector-first observation loop (package/window/resId/role/bounds reacquisition, no fixed sleeps, unexpected-screen halt, compatibility matrix). (`TODO`)
-- [ ] **P4-6:** Harden default assistant (`VoiceInteractionService`/`Session`), QS Tile, AppWidget, recognition service, and OxygenOS 17 battery/standby resilience. (`TODO`)
-- [ ] **P4-7:** Verify expanded Android & app capabilities via unit tests, UI/integration tests, and OnePlus 12 tests. (`TODO`)
+## Phase 4 — Android & Application Control (`7/7` — `100%`)
+- [x] **P4-1:** Expand device & system tools (connectivity status/settings intents, display/brightness, battery/storage/diagnostics, contacts disambiguation, calendar conflict detection, sharing). (`DONE`)
+- [x] **P4-2:** Implement full Storage Access Framework / MediaStore file management (`search`, `open`, `copy`, `rename`, `organize`, confirmed `delete` + PDF discovery for workflows like "find PDF downloaded yesterday"). (`DONE`)
+- [x] **P4-3:** Upgrade email & communication workflows (authorized Gmail/OAuth or intent draft/attach/send separation + WhatsApp/SMS/Call confirmation binding). (`DONE`)
+- [x] **P4-4:** Enhance `NotificationStore` / `NotificationExtractor` prioritization, grouping, summarization, dismissal, and action-bound `RemoteInput` verification. (`DONE`)
+- [x] **P4-5:** Upgrade `ScreenAutomationEngine` to semantic-selector-first observation loop (package/window/resId/role/bounds reacquisition, no fixed sleeps, unexpected-screen halt, compatibility matrix). (`DONE`)
+- [x] **P4-6:** Harden default assistant (`VoiceInteractionService`/`Session`), QS Tile, AppWidget, recognition service, and OxygenOS 17 battery/standby resilience. (`DONE`)
+- [x] **P4-7:** Verify expanded Android & app capabilities via unit tests, UI/integration tests, and OnePlus 12 tests. (`DONE`)
 
 ---
 

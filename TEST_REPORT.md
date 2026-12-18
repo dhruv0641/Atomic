@@ -1,12 +1,32 @@
 # Friday Assistant — Test & Verification Report
 
-**Branch:** `impl/master-transformation` (Phase 3 verified)
+**Branch:** `impl/master-transformation` (Phase 4 verified)
 **Target Device:** OnePlus 12 (`CPH2573`, Android 17 / SDK 37, `SM8650`)
 **Last Updated:** 2026-12-18
 
 ---
 
-## Latest Verification Run (Phase 3 Completed — 2026-12-18)
+## Latest Verification Run (Phase 4 Completed — 2026-12-18)
+
+| Check | Command | Result | Details |
+|---|---|---|---|
+| **Unit Tests (All 10 Modules)** | `.\gradlew.bat testDebugUnitTest "-Pksp.incremental=false" --no-configuration-cache --console=plain` | **PASS** | **41 test suites, 116 tests, 0 failed, 0 skipped** |
+| **Lint (All 10 Modules)** | `.\gradlew.bat lintDebug "-Pksp.incremental=false" --no-configuration-cache --console=plain` | **PASS** | **0 errors** across all 10 modules (`ACCESS_NETWORK_STATE` added in `:tools`) |
+| **Debug APK & AndroidTest Build** | `.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest :app:installDebug :app:installDebugAndroidTest "-Pksp.incremental=false" --no-configuration-cache` | **PASS** | In-place upgrade preserving app data & permissions |
+| **Instrumented (Phase 4 Isolated)** | `adb shell am instrument -w -e class com.friday.assistant.Phase4ToolsAndSystemInstrumentedTest com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner` | **PASS** | **5/5 passed** (`0.948 s`) |
+| **Instrumented (Full Combined Suite)** | `adb shell am instrument -w com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner` | **PASS** | **41/41 passed** across all 12 test classes (`167.324 s`) |
+| **Device Power & Service Audit** | `adb shell dumpsys power` / `dumpsys activity services com.friday.assistant` | **PASS** | `Wake Locks: size=0`; only system-bound `FridayNotificationListenerService` |
+| **Logcat Secret Scan** | `adb logcat -d \| Select-String -Pattern "AIzaSy\|sk-proj-\|x-goog-api-key\|Authorization: Bearer"` | **PASS** | `SECRET_LEAKS=0` |
+
+### Phase 4 Verification Highlights
+1. **Device & System Tools + Calendar Conflict Fast Path (`Phase4ToolsAndRouterTest`, `Phase4ToolsAndSystemInstrumentedTest`):** Verified Hilt binding of all Phase 4 tools (`manage_connectivity`, `control_display`, `device_diagnostics`, `manage_files`, `manage_contacts`, `manage_email`, `share_content`, `dismiss_notification`), deterministic `FastPathRouter` routing (including `"check calendar conflicts"` / `"am i free"` -> `manage_calendar(check_conflicts)`), and `"Summarize this PDF screenshot..."` escalation to Layer 4 `ComplexReasoning`.
+2. **Files, `FileProvider` PDF Stream & Email Attachment Binding:** Verified `FileManagerTool` date-window filtering (`yesterday`), byte formatting, `${applicationId}.fileprovider` content URI opening, and `EmailTool` attachment validation + draft/send separation (`HANDED_OFF` vs `SUBMITTED` in `ResultVerifier`).
+3. **Notification Priority, Grouping, TOCTOU & Dismissal (`NotificationAndScreenEnhancedTest`, `Phase4ToolsAndSystemInstrumentedTest`):** Verified `CRITICAL > HIGH > LOW` ranking, grouped notification summaries, ongoing-notification dismissal protection, TOCTOU `expected_post_time_ms` abort, and verified `RemoteInput` `BroadcastReceiver` dispatch -> `ResultVerifier` `SUBMITTED`.
+4. **Semantic Screen Automation & OxygenOS 17 Guide:** Verified `permissioncontroller`/`managedprovisioning` hard blocks, `SensitiveDialogDetector` OTP/password halt, `ambiguous_target` halt, duplicate-action immediate halt + `maxUnchangedObservations` cap in `ScreenAutomationEngine`, and `OxygenOsGuideHelper` settings intent resolution.
+
+---
+
+## Historical Run (Phase 3 Completed — 2026-12-18)
 
 | Check | Command | Result | Details |
 |---|---|---|---|

@@ -32,12 +32,19 @@ object FastPathRouter {
         matchTorch(lower)?.let { return it }
         matchMedia(lower)?.let { return it }
         matchVolume(lower)?.let { return it }
+        matchConnectivity(lower)?.let { return it }
+        matchDisplay(lower)?.let { return it }
+        matchDiagnostics(lower)?.let { return it }
+        matchFiles(cleaned, lower)?.let { return it }
+        matchContacts(cleaned)?.let { return it }
+        matchEmail(cleaned)?.let { return it }
         matchTimer(cleaned, lower)?.let { return it }
         matchAlarm(cleaned, lower)?.let { return it }
         matchReminder(cleaned, lower)?.let { return it }
         matchMemory(cleaned, lower)?.let { return it }
         matchCalendar(cleaned, lower)?.let { return it }
         matchReadNotifications(lower)?.let { return it }
+        matchDismissNotifications(cleaned, lower)?.let { return it }
         matchNotificationReply(cleaned)?.let { return it }
         matchScreenControl(lower)?.let { return it }
         matchSocialMessage(cleaned)?.let { return it }
@@ -253,6 +260,17 @@ object FastPathRouter {
     }
 
     private fun matchCalendar(cleaned: String, lower: String): FastPathMatch? {
+        if (Regex("\\b(check\\s+(?:for\\s+)?(?:calendar\\s+)?conflicts?|any\\s+(?:calendar\\s+|schedule\\s+)?conflicts?|am\\s+i\\s+free|check\\s+(?:my\\s+)?availability)\\b")
+                .containsMatchIn(lower)
+        ) {
+            return FastPathMatch(
+                toolName = "manage_calendar",
+                args = buildJsonObject { put("action", "check_conflicts") },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Check calendar conflicts"
+            )
+        }
         if (Regex("\\b(what(?:'s| is)\\s+on\\s+my\\s+calendar|upcoming\\s+events?|my\\s+schedule|check\\s+calendar|read\\s+calendar)\\b")
                 .containsMatchIn(lower)
         ) {
@@ -411,20 +429,279 @@ object FastPathRouter {
         return null
     }
 
-    private fun matchReadNotifications(lower: String): FastPathMatch? {
-        if (Regex("\\b(read|check|show|any|what(?:'s| are))\\s+(?:(?:my|the|any|recent|latest|unread)\\s+)*notifications?\\b")
-                .containsMatchIn(lower) ||
-            lower == "notifications" || lower == "my notifications"
-        ) {
+    private fun matchConnectivity(lower: String): FastPathMatch? {
+        return when {
+            lower in setOf("network status", "wifi status", "bluetooth status", "connectivity status", "check wifi", "check bluetooth", "check network", "is wifi on", "is bluetooth on") ->
+                FastPathMatch(
+                    toolName = "manage_connectivity",
+                    args = buildJsonObject { put("action", "status") },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.READ,
+                    displaySummary = "Connectivity status"
+                )
+            Regex("^(?:open|show)\\s+(?:wi-?fi|wifi)\\s+settings$").matches(lower) ->
+                FastPathMatch(
+                    toolName = "manage_connectivity",
+                    args = buildJsonObject { put("action", "open_wifi_settings") },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open Wi-Fi settings"
+                )
+            Regex("^(?:open|show)\\s+bluetooth\\s+settings$").matches(lower) ->
+                FastPathMatch(
+                    toolName = "manage_connectivity",
+                    args = buildJsonObject { put("action", "open_bluetooth_settings") },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open Bluetooth settings"
+                )
+            Regex("^(?:open|show)\\s+(?:internet\\s+panel|connectivity\\s+panel)$").matches(lower) ->
+                FastPathMatch(
+                    toolName = "manage_connectivity",
+                    args = buildJsonObject { put("action", "open_internet_panel") },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open Internet panel"
+                )
+            Regex("^(?:open|show)\\s+airplane\\s+mode\\s+settings$").matches(lower) ->
+                FastPathMatch(
+                    toolName = "manage_connectivity",
+                    args = buildJsonObject { put("action", "open_airplane_settings") },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open Airplane mode settings"
+                )
+            Regex("^(?:open|show)\\s+(?:mobile\\s+data|cellular)\\s+settings$").matches(lower) ->
+                FastPathMatch(
+                    toolName = "manage_connectivity",
+                    args = buildJsonObject { put("action", "open_mobile_data_settings") },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open mobile data settings"
+                )
+            else -> null
+        }
+    }
+
+    private fun matchDisplay(lower: String): FastPathMatch? {
+        if (lower in setOf("display status", "brightness status", "check brightness", "what is my brightness", "what's my brightness")) {
             return FastPathMatch(
-                toolName = "read_notifications",
-                args = buildJsonObject { put("limit", 5) },
-                actionCategory = ActionCategory.READ_INFO,
+                toolName = "control_display",
+                args = buildJsonObject { put("action", "status") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
                 riskLevel = RiskLevel.READ,
-                displaySummary = "Read notifications"
+                displaySummary = "Display status"
+            )
+        }
+        if (Regex("^(?:open|show)\\s+display\\s+settings$").matches(lower)) {
+            return FastPathMatch(
+                toolName = "control_display",
+                args = buildJsonObject { put("action", "open_display_settings") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Open Display settings"
+            )
+        }
+        val setBrightness = Regex("(?:set|change)\\s+(?:screen\\s+)?brightness\\s+(?:to\\s+)?(\\d{1,3})\\s*%?").find(lower)
+        if (setBrightness != null) {
+            val pct = setBrightness.groupValues[1].toIntOrNull()?.coerceIn(0, 100) ?: return null
+            return FastPathMatch(
+                toolName = "control_display",
+                args = buildJsonObject {
+                    put("action", "set_brightness")
+                    put("brightness_percent", pct)
+                },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Set brightness to $pct%"
             )
         }
         return null
+    }
+
+    private fun matchDiagnostics(lower: String): FastPathMatch? {
+        if (lower in setOf("device diagnostics", "system diagnostics", "check storage", "check ram", "check thermal", "phone health", "device health")) {
+            return FastPathMatch(
+                toolName = "device_diagnostics",
+                args = buildJsonObject {},
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Device diagnostics"
+            )
+        }
+        return null
+    }
+
+    private fun matchFiles(cleaned: String, lower: String): FastPathMatch? {
+        if (Regex("\\b(find|search|show|list)\\b.*\\bpdfs?\\b").containsMatchIn(lower) &&
+            (lower.contains("yesterday") || lower.contains("today") || lower.contains("recent") || lower.contains("download"))
+        ) {
+            val dateFilter = when {
+                lower.contains("yesterday") -> "yesterday"
+                lower.contains("today") -> "today"
+                else -> "last_7_days"
+            }
+            return FastPathMatch(
+                toolName = "manage_files",
+                args = buildJsonObject {
+                    put("action", "recent_pdfs")
+                    put("date_filter", dateFilter)
+                },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Find PDFs ($dateFilter)"
+            )
+        }
+        if (Regex("\\b(find|show|list)\\s+(?:my\\s+)?large\\s+files\\b").containsMatchIn(lower)) {
+            return FastPathMatch(
+                toolName = "manage_files",
+                args = buildJsonObject {
+                    put("action", "large_files")
+                    put("min_size_mb", 50)
+                },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Find large files"
+            )
+        }
+        val searchMatch = Regex(
+            "^(?:please\\s+)?(?:find|search)\\s+(?:for\\s+)?files?\\s+(?:named|matching|for|about)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (searchMatch != null) {
+            val q = searchMatch.groupValues[1].trim()
+            if (q.isNotBlank()) {
+                return FastPathMatch(
+                    toolName = "manage_files",
+                    args = buildJsonObject {
+                        put("action", "search")
+                        put("query", q)
+                    },
+                    actionCategory = ActionCategory.READ_INFO,
+                    riskLevel = RiskLevel.READ,
+                    displaySummary = "Search files: $q"
+                )
+            }
+        }
+        val openFileMatch = Regex(
+            "^(?:please\\s+)?open\\s+(?:the\\s+)?file\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (openFileMatch != null) {
+            val q = openFileMatch.groupValues[1].trim()
+            if (q.isNotBlank()) {
+                return FastPathMatch(
+                    toolName = "manage_files",
+                    args = buildJsonObject {
+                        put("action", "open")
+                        put("query", q)
+                    },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open file: $q"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchContacts(cleaned: String): FastPathMatch? {
+        val searchMatch = Regex(
+            "^(?:please\\s+)?(?:find|search|look\\s+up|lookup)\\s+contact\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (searchMatch != null) {
+            val q = searchMatch.groupValues[1].trim()
+            if (q.isNotBlank()) {
+                return FastPathMatch(
+                    toolName = "manage_contacts",
+                    args = buildJsonObject {
+                        put("action", "search")
+                        put("query", q)
+                    },
+                    actionCategory = ActionCategory.READ_INFO,
+                    riskLevel = RiskLevel.READ,
+                    displaySummary = "Search contact: $q"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun matchEmail(cleaned: String): FastPathMatch? {
+        val m = Regex(
+            "^(?:please\\s+)?(?:(draft|send)\\s+(?:an?\\s+)?email|email)\\s+(?:to\\s+)?([a-zA-Z0-9._%+\\-@ ]+?)\\s+(?:saying|with\\s+body|about|:)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+        val verb = m.groupValues[1].lowercase().ifBlank { "draft" }
+        val recipient = m.groupValues[2].trim()
+        val body = m.groupValues[3].trim()
+        if (recipient.isBlank() || body.isBlank()) return null
+
+        val isEmail = recipient.contains("@") && recipient.contains(".")
+        return FastPathMatch(
+            toolName = "manage_email",
+            args = buildJsonObject {
+                put("action", if (verb == "send") "send" else "draft")
+                if (isEmail) put("to_email", recipient) else put("recipient_query", recipient)
+                put("subject", body.take(60))
+                put("body", body)
+            },
+            actionCategory = ActionCategory.SEND_MESSAGE,
+            riskLevel = RiskLevel.HIGH,
+            displaySummary = "Email $recipient: ${body.take(40)}"
+        )
+    }
+
+    private fun matchReadNotifications(lower: String): FastPathMatch? {
+        if (Regex("\\b(read|check|show|summarize|any|what(?:'s| are))\\s+(?:(?:my|the|any|recent|latest|unread|important|priority|grouped)\\s+)*notifications?\\b")
+                .containsMatchIn(lower) ||
+            lower == "notifications" || lower == "my notifications"
+        ) {
+            val mode = when {
+                lower.contains("group") || lower.contains("summarize") -> "grouped"
+                lower.contains("important") || lower.contains("priority") -> "prioritized"
+                else -> "prioritized"
+            }
+            val priorityOnly = lower.contains("important") || lower.contains("priority only")
+            return FastPathMatch(
+                toolName = "read_notifications",
+                args = buildJsonObject {
+                    put("mode", mode)
+                    if (priorityOnly) put("priority_only", true)
+                    put("limit", 5)
+                },
+                actionCategory = ActionCategory.READ_INFO,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Read notifications ($mode)"
+            )
+        }
+        return null
+    }
+
+    private fun matchDismissNotifications(cleaned: String, lower: String): FastPathMatch? {
+        if (lower in setOf("clear all notifications", "dismiss all notifications", "clear notifications", "dismiss notifications")) {
+            return FastPathMatch(
+                toolName = "dismiss_notification",
+                args = buildJsonObject { put("query", "all") },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Dismiss all notifications"
+            )
+        }
+        val m = Regex(
+            "^(?:please\\s+)?(?:dismiss|clear)\\s+notifications?\\s+(?:from|for|matching)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned) ?: return null
+        val q = m.groupValues[1].trim()
+        if (q.isBlank()) return null
+        return FastPathMatch(
+            toolName = "dismiss_notification",
+            args = buildJsonObject { put("query", q) },
+            actionCategory = ActionCategory.DEVICE_CONTROL,
+            riskLevel = RiskLevel.LOW,
+            displaySummary = "Dismiss notifications from $q"
+        )
     }
 
     private fun matchNotificationReply(cleaned: String): FastPathMatch? {

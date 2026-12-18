@@ -3,6 +3,7 @@ package com.friday.assistant.ui.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -118,6 +119,20 @@ fun SettingsScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshSystemIntegration()
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            viewModel.refreshSystemIntegration()
+        }
     }
 
     var showAddProviderDialog by remember { mutableStateOf(false) }
@@ -726,7 +741,32 @@ fun SettingsScreen(
                     ) {
                         Text(if (sys.isAccessibilityEnabled) "Accessibility (On)" else "Enable Accessibility")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                systemIntentLauncher.launch(
+                                    OxygenOsGuideHelper.buildWriteSettingsIntent(context)
+                                )
+                            }
+                        }
+                    ) {
+                        Text(if (sys.canWriteSystemSettings) "System Settings Write (On)" else "Allow Brightness Write")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching { safFolderLauncher.launch(null) }
+                        }
+                    ) {
+                        val grantedCount = context.contentResolver.persistedUriPermissions.size
+                        Text(if (grantedCount > 0) "Grant SAF Folder ($grantedCount)" else "Grant SAF Folder")
+                    }
                 }
+
+                Text(
+                    text = sys.osVersionSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 HorizontalDivider()
                 Text(

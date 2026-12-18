@@ -6,6 +6,8 @@ import com.friday.assistant.core.audio.AudioSessionManager
 import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.metrics.LatencyTracker
 import com.friday.assistant.settings.SettingsRepository
+import com.friday.assistant.tools.CapabilityRegistry
+import com.friday.assistant.tools.ToolRegistry
 import com.friday.assistant.voice.LiveAsrSession
 import com.friday.assistant.voice.VoiceConversationController
 import com.friday.assistant.wake.SherpaWakeWordEngine
@@ -28,4 +30,6 @@ interface FridaySystemEntryPoint {
     fun screenAutomationEngine(): ScreenAutomationEngine
     fun audioSessionManager(): AudioSessionManager
     fun accessibilityBridgeState(): AccessibilityBridgeState
+    fun toolRegistry(): ToolRegistry
+    fun capabilityRegistry(): CapabilityRegistry
 }

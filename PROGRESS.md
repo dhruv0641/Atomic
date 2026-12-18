@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Master Transformation **Phase 3 Done** (`36/86` = `42%`; Phases 0–3 + Overnight Orchestrator verified on OnePlus 12). Starting Phase 4.
+**Current Milestone:** Master Transformation **Phase 4 Done** (`43/86` = `50%`; Phases 0–4 + Overnight Orchestrator verified on OnePlus 12). Starting Phase 5.
 
 ---
 
@@ -280,5 +280,29 @@ Deliver the modular real-time voice conversation architecture (`P2-1`..`P2-8`), 
 
 ### Next implementation step
 Execute Phase 3 (`P3-1`..`P3-8`): centralized Intelligence Orchestrator (`IntentRouter` L1–L4, `CapabilityRegistry`, typed `AgentTask`/`TaskStep` DAG `TaskPlanner` & `TaskExecutor`, `ConversationOrchestrator`, `ObservationEngine`/`ResultVerifier`, `AuthorizationEngine` with `BiometricPrompt`, `RecoveryCoordinator`, capability-driven `ModelRouter`).
+
+---
+
+## Milestone: Phase 4 (Master Transformation) — Android & Application Control (2026-12-18)
+
+### Objective
+Expand deterministic device/system tools, SAF/MediaStore file management, Email/Messaging confirmation & handoff verification, `NotificationStore` prioritization/grouping/dismissal, semantic `ScreenAutomationEngine`, OxygenOS 17 resilience, and verify end-to-end on OnePlus 12 (`P4-1`..`P4-7`).
+
+### Implementation completed
+1. **`P4-1` (System, Connectivity, Display, Contacts, Calendar, Share):** Added [`ConnectivityTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ConnectivityTool.kt), [`DisplayControlTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/DisplayControlTool.kt), [`SystemDiagnosticsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/SystemDiagnosticsTool.kt), [`ContactsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ContactsTool.kt), [`ShareContentTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ShareContentTool.kt), conflict checking in [`CalendarTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/CalendarTool.kt), and deterministic [`FastPathRouter`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/router/FastPathRouter.kt) / [`IntentRouter`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/router/IntentRouter.kt) routes.
+2. **`P4-2` (SAF & MediaStore Files):** Implemented [`FileManagerTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/FileManagerTool.kt) supporting `search`, `open`, `copy`, `rename`, `organize`, confirmed `delete`, date-window filtering (`yesterday`), and PDF discovery via `FileProvider` ([`file_paths.xml`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/res/xml/file_paths.xml)).
+3. **`P4-3` (Email & Communication Binding):** Added [`EmailTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/EmailTool.kt) separating draft/attach/send with confirmation binding, upgraded [`SendSmsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/SendSmsTool.kt) & [`SocialMessageTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/SocialMessageTool.kt), and distinguished `SUBMITTED` vs `HANDED_OFF` in [`ObservationVerifier`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/ObservationVerifier.kt).
+4. **`P4-4` (Notification Store & Dismissal):** Upgraded [`NotificationStore`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/automation/src/main/java/com/friday/assistant/automation/NotificationStore.kt), [`ReadNotificationsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ReadNotificationsTool.kt), [`ReplyNotificationTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ReplyNotificationTool.kt), and [`DismissNotificationTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/DismissNotificationTool.kt) with priority ranking, grouped summaries, TOCTOU `expected_post_time_ms` protection, and ongoing-notification guards.
+5. **`P4-5` (Semantic Screen Automation):** Upgraded [`ScreenAutomationEngine`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/automation/src/main/java/com/friday/assistant/automation/ScreenAutomationEngine.kt), [`AppCompatibilityMatrix`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/automation/src/main/java/com/friday/assistant/automation/AppCompatibilityMatrix.kt), and [`ScreenControlPolicy`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/core/src/main/java/com/friday/assistant/core/safety/ScreenControlPolicy.kt) with semantic-selector reacquisition, event-driven `awaitWindowTransition`, `permissioncontroller`/`managedprovisioning` hard blocks, sensitive OTP/password halt, duplicate-action immediate halt, and bounded unchanged-screen cap.
+6. **`P4-6` (OxygenOS 17 & System Entrypoints):** Hardened [`OxygenOsGuideHelper`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/OxygenOsGuideHelper.kt), [`FridayWidgetProvider`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayWidgetProvider.kt), [`FridayRecognitionService`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayRecognitionService.kt), [`FridayAccessibilityService`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayAccessibilityService.kt), and [`SettingsScreen`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/ui/settings/SettingsScreen.kt).
+
+### Build & test results
+- `testDebugUnitTest` + `lintDebug`: **41 suites, 116 tests passed, 0 failed, 0 skipped; 0 lint errors across all 10 modules**.
+- OnePlus 12 (`CPH2573`) `Phase4ToolsAndSystemInstrumentedTest`: **5/5 passed** (`0.948 s`).
+- OnePlus 12 Full Combined Suite (`adb shell am instrument -w com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner`): **41/41 passed** (`167.324 s`).
+- `dumpsys power`: `Wake Locks: size=0`; `logcat`: `0` secret leaks.
+
+### Next implementation step
+Execute Phase 5 (`P5-1`..`P5-7`): Room/SQLCipher `MIGRATION_2_3` with automated migration tests, 10-category memory model + hybrid retrieval, duplicate/contradiction/supersession handling, full deletion propagation, strict Private Mode enforcement, and Memory Management UI.
 
 

@@ -143,7 +143,9 @@ class CallContactTool @Inject constructor(
                     outputJson = buildJsonObject {
                         put("success", true)
                         put("dialed", number)
+                        put("recipient", label)
                         put("directCall", true)
+                        put("placedCall", true)
                     }.toString(),
                     spokenSummary = "Calling $label."
                 )
@@ -167,7 +169,9 @@ class CallContactTool @Inject constructor(
                 outputJson = buildJsonObject {
                     put("success", true)
                     put("dialed", number)
+                    put("recipient", label)
                     put("directCall", false)
+                    put("openedDialer", true)
                     put("note", "CALL_PHONE permission not granted; opened Dialer")
                 }.toString(),
                 spokenSummary = "Phone permission is not granted, so I opened the dialer for $label."

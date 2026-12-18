@@ -274,7 +274,7 @@ class IntentRouter @Inject constructor(
             }
         }
 
-        // Natural battery / time / volume queries
+        // Natural battery / storage / diagnostics queries
         if (Regex("\\b(battery\\s+percentage|how\\s+much\\s+battery|battery\\s+level)\\b").containsMatchIn(lower)) {
             return IntentRouteDecision.LocalActionPlan(
                 layer = IntentLayer.LAYER_3_LOCAL_SEMANTIC,
@@ -291,6 +291,48 @@ class IntentRouter @Inject constructor(
                 normalizedUtterance = cleaned,
                 confidence = 0.88f,
                 rationale = "Local semantic battery query"
+            )
+        }
+
+        if (Regex("\\b(free\\s+storage|how\\s+much\\s+(?:ram|memory|storage)|device\\s+temperature|thermal\\s+status)\\b")
+                .containsMatchIn(lower)
+        ) {
+            return IntentRouteDecision.LocalActionPlan(
+                layer = IntentLayer.LAYER_3_LOCAL_SEMANTIC,
+                steps = listOf(
+                    IntentStepSpec(
+                        capabilityId = "device_diagnostics",
+                        arguments = buildJsonObject {},
+                        actionCategory = ActionCategory.READ_INFO,
+                        riskLevel = RiskLevel.READ,
+                        summary = "Inspect device diagnostics",
+                        confidence = 0.85f
+                    )
+                ),
+                normalizedUtterance = cleaned,
+                confidence = 0.85f,
+                rationale = "Local semantic diagnostics query"
+            )
+        }
+
+        if (Regex("\\b(am\\s+i\\s+free|any\\s+calendar\\s+conflicts|check\\s+schedule\\s+conflicts)\\b")
+                .containsMatchIn(lower)
+        ) {
+            return IntentRouteDecision.LocalActionPlan(
+                layer = IntentLayer.LAYER_3_LOCAL_SEMANTIC,
+                steps = listOf(
+                    IntentStepSpec(
+                        capabilityId = "manage_calendar",
+                        arguments = buildJsonObject { put("action", "check_conflicts") },
+                        actionCategory = ActionCategory.READ_INFO,
+                        riskLevel = RiskLevel.READ,
+                        summary = "Check calendar conflicts",
+                        confidence = 0.84f
+                    )
+                ),
+                normalizedUtterance = cleaned,
+                confidence = 0.84f,
+                rationale = "Local semantic calendar conflict check"
             )
         }
 

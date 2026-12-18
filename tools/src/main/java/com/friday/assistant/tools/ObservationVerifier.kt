@@ -81,7 +81,21 @@ class ObservationEngine private constructor(
  * Never inflates a handoff or unverified exit into "DELIVERED" or confirmed completion.
  */
 @Singleton
-class ResultVerifier @Inject constructor() {
+class ResultVerifier private constructor(
+    private val notificationStore: NotificationStore?,
+    @Suppress("UNUSED_PARAMETER") marker: Boolean
+) {
+    @Inject
+    constructor(notificationStore: NotificationStore) : this(
+        notificationStore = notificationStore,
+        marker = true
+    )
+
+    constructor() : this(
+        notificationStore = null,
+        marker = true
+    )
+
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun verifyStep(
@@ -130,6 +144,24 @@ class ResultVerifier @Inject constructor() {
                     timestampMs = nowMs,
                     needsReconciliation = true
                 )
+            }
+        }
+
+        // Notification DirectReply: verify action-bound receipt in NotificationStore when store is injected
+        if (step.capability == "reply_notification" && notificationStore != null) {
+            val notifKey = parsedOutput?.get("notificationKey")?.jsonPrimitive?.content
+            if (!notifKey.isNullOrBlank()) {
+                val receipt = notificationStore.getReplyReceiptForKey(notifKey, minSentAtMs = preObservation.timestampMs - 1_000L)
+                if (receipt == null) {
+                    return VerificationEvidence(
+                        verified = false,
+                        stage = OutcomeStage.AMBIGUOUS,
+                        detail = "Direct Reply receipt missing in NotificationStore for $notifKey",
+                        observableSource = "notification_store_receipt",
+                        timestampMs = nowMs,
+                        needsReconciliation = true
+                    )
+                }
             }
         }
 

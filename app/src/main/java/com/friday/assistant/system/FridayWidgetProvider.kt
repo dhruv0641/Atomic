@@ -1,12 +1,15 @@
 package com.friday.assistant.system
 
+import android.Manifest
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
 import com.friday.assistant.MainActivity
 import com.friday.assistant.R
 import com.friday.assistant.voice.VoiceConversationController
@@ -31,9 +34,11 @@ class FridayWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         for (appWidgetId in appWidgetIds) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
             val views = buildRemoteViews(
                 context = context,
-                statusText = "Ready • Tap Talk",
+                statusText = if (hasMic) "Ready • Tap Talk" else "Grant Mic Permission",
                 wakeActive = false
             )
             appWidgetManager.updateAppWidget(appWidgetId, views)
@@ -68,7 +73,6 @@ class FridayWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_status, statusText)
             views.setTextViewText(R.id.widget_btn_wake, if (wakeActive) "Wake On" else "Wake Off")
 
-            // Clicking the card opens MainActivity
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -80,34 +84,53 @@ class FridayWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, openAppPending)
 
-            // Talk button uses AppWidget FGS WIU exemption to start microphone FGS + ASR immediately
-            val talkIntent = FridayAssistantService.buildIntent(
-                context = context,
-                action = FridayAssistantService.ACTION_TRIGGER_LISTEN,
-                triggerSource = "WIDGET"
-            )
-            val talkPending = PendingIntent.getForegroundService(
-                context,
-                101,
-                talkIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+
+            // If RECORD_AUDIO is granted, use AppWidget FGS exemption; otherwise open MainActivity cleanly.
+            val talkPending = if (hasMic) {
+                val talkIntent = FridayAssistantService.buildIntent(
+                    context = context,
+                    action = FridayAssistantService.ACTION_TRIGGER_LISTEN,
+                    triggerSource = "WIDGET"
+                )
+                PendingIntent.getForegroundService(
+                    context,
+                    101,
+                    talkIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                val activityTalkIntent = Intent(context, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_TRIGGER_LISTEN
+                    putExtra(MainActivity.EXTRA_TRIGGER_SOURCE, "WIDGET")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                PendingIntent.getActivity(
+                    context,
+                    101,
+                    activityTalkIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
             views.setOnClickPendingIntent(R.id.widget_btn_talk, talkPending)
 
-            // Wake toggle button
-            val wakeIntent = FridayAssistantService.buildIntent(
-                context = context,
-                action = FridayAssistantService.ACTION_TOGGLE_WAKE
-            )
-            val wakePending = PendingIntent.getForegroundService(
-                context,
-                102,
-                wakeIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
+            val wakePending = if (hasMic) {
+                val wakeIntent = FridayAssistantService.buildIntent(
+                    context = context,
+                    action = FridayAssistantService.ACTION_TOGGLE_WAKE
+                )
+                PendingIntent.getForegroundService(
+                    context,
+                    102,
+                    wakeIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                openAppPending
+            }
             views.setOnClickPendingIntent(R.id.widget_btn_wake, wakePending)
 
-            // Stop button broadcasts directly without launching a new service if idle
             val stopIntent = Intent(context, FridayWidgetProvider::class.java).apply {
                 action = ACTION_WIDGET_STOP
             }

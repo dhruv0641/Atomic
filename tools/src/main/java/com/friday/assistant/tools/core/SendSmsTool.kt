@@ -155,9 +155,11 @@ class SendSmsTool @Inject constructor(
                     outputJson = buildJsonObject {
                         put("success", true)
                         put("recipient", label)
+                        put("phoneNumber", number)
                         put("sentDirectly", true)
+                        put("dispatchedToCarrier", true)
                     }.toString(),
-                    spokenSummary = "SMS sent to $label."
+                    spokenSummary = "SMS handed off to carrier for $label."
                 )
             } catch (t: Throwable) {
                 SafeLog.e(TAG, "Direct SMS failed", t)
@@ -180,7 +182,10 @@ class SendSmsTool @Inject constructor(
                 outputJson = buildJsonObject {
                     put("success", true)
                     put("recipient", label)
+                    put("phoneNumber", number)
                     put("sentDirectly", false)
+                    put("dispatchedToCarrier", false)
+                    put("openedDraft", true)
                     put("note", "SEND_SMS permission not granted; opened SMS draft")
                 }.toString(),
                 spokenSummary = "SMS permission is not granted, so I opened a draft message for $label."

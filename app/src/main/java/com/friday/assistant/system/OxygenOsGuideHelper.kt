@@ -6,20 +6,23 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
-import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.net.toUri
 import com.friday.assistant.R
 
 data class SystemIntegrationSnapshot(
     val isIgnoringBatteryOptimizations: Boolean = false,
     val canDrawOverlays: Boolean = false,
+    val canWriteSystemSettings: Boolean = false,
     val isAssistantRoleAvailable: Boolean = false,
     val isDefaultAssistant: Boolean = false,
     val isNotificationListenerEnabled: Boolean = false,
-    val isAccessibilityEnabled: Boolean = false
+    val isAccessibilityEnabled: Boolean = false,
+    val osVersionSummary: String = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
 )
 
 object OxygenOsGuideHelper {
@@ -40,33 +43,52 @@ object OxygenOsGuideHelper {
                 info.id == expectedA11yId || info.id == expectedA11yShort ||
                     info.resolveInfo?.serviceInfo?.name == FridayAccessibilityService::class.java.name
             } == true
+        val summary = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) • ${Build.MANUFACTURER} ${Build.MODEL}"
         return SystemIntegrationSnapshot(
             isIgnoringBatteryOptimizations =
                 powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true,
             canDrawOverlays = Settings.canDrawOverlays(context),
+            canWriteSystemSettings = Settings.System.canWrite(context),
             isAssistantRoleAvailable = roleAvailable,
             isDefaultAssistant = roleHeld,
             isNotificationListenerEnabled = notifEnabled,
-            isAccessibilityEnabled = a11yEnabled
+            isAccessibilityEnabled = a11yEnabled,
+            osVersionSummary = summary
         )
     }
 
-    fun buildBatteryOptimizationIntent(context: Context): Intent =
-        Intent(
+    fun isIntentResolvable(context: Context, intent: Intent): Boolean =
+        runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+
+    fun buildBatteryOptimizationIntent(context: Context): Intent {
+        val primary = Intent(
             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
+            "package:${context.packageName}".toUri()
         )
+        return if (isIntentResolvable(context, primary)) {
+            primary
+        } else {
+            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            if (isIntentResolvable(context, fallback)) fallback else buildAppDetailsIntent(context)
+        }
+    }
 
     fun buildAppDetailsIntent(context: Context): Intent =
         Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:${context.packageName}")
+            "package:${context.packageName}".toUri()
         )
 
     fun buildOverlayPermissionIntent(context: Context): Intent =
         Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}")
+            "package:${context.packageName}".toUri()
+        )
+
+    fun buildWriteSettingsIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            "package:${context.packageName}".toUri()
         )
 
     fun buildNotificationListenerSettingsIntent(): Intent =

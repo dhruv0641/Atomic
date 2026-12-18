@@ -2,11 +2,16 @@ package com.friday.assistant.system
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.friday.assistant.automation.AppCompatibilityMatrix
 import com.friday.assistant.automation.ScreenAutomationBridge
 import com.friday.assistant.automation.ScreenAutomationEngine
+import com.friday.assistant.automation.ScreenTransitionEvent
+import com.friday.assistant.automation.SemanticSelector
+import com.friday.assistant.automation.UiBounds
 import com.friday.assistant.automation.UiNodeSummary
 import com.friday.assistant.core.logging.SafeLog
 import dagger.hilt.android.EntryPointAccessors
@@ -28,7 +33,20 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Passive; inspection only occurs when explicitly requested and package passes ScreenControlPolicy.
+        if (event == null) return
+        val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            engine.onWindowTransition(
+                ScreenTransitionEvent(
+                    packageName = event.packageName?.toString(),
+                    windowId = event.windowId,
+                    eventType = type
+                )
+            )
+        }
     }
 
     override fun onInterrupt() {
@@ -52,22 +70,52 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     override fun currentForegroundPackage(): String? =
         rootInActiveWindow?.packageName?.toString()
 
+    override fun currentWindowId(): Int? =
+        rootInActiveWindow?.windowId
+
+    override fun currentWindowTitle(): String? =
+        runCatching { windows?.firstOrNull { it.isActive }?.title?.toString() }.getOrNull()
+
     override fun readNodes(maxNodes: Int): Pair<String?, List<UiNodeSummary>> {
         val root = rootInActiveWindow ?: return null to emptyList()
         val pkg = root.packageName?.toString()
         val result = mutableListOf<UiNodeSummary>()
-        collectNodes(root, result, maxNodes)
+        collectNodes(root, result, maxNodes, depth = 0)
         return pkg to result
     }
 
-    override fun performClick(targetTextOrId: String): Boolean {
+    override fun performClick(targetTextOrId: String): Boolean =
+        performClickSelector(SemanticSelector(query = targetTextOrId))
+
+    override fun performClickSelector(selector: SemanticSelector): Boolean {
         val root = rootInActiveWindow ?: return false
-        val node = findMatchingNode(root, targetTextOrId) ?: return false
-        var clickableNode: AccessibilityNodeInfo? = node
-        while (clickableNode != null && !clickableNode.isClickable) {
-            clickableNode = clickableNode.parent
+        val pkg = root.packageName?.toString()
+        val queries = buildList {
+            selector.viewId?.let { add(it) }
+            selector.text?.let { add(it) }
+            selector.contentDescription?.let { add(it) }
+            selector.query?.let { addAll(AppCompatibilityMatrix.expandSelectorAliases(pkg, it)) }
+            addAll(selector.localizedAliases)
+        }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+
+        for (q in queries) {
+            val node = findMatchingNode(
+                root = root,
+                query = q,
+                editableOnly = selector.editableOnly,
+                roleFilter = selector.role
+            ) ?: continue
+            var clickableNode: AccessibilityNodeInfo? = node
+            while (clickableNode != null && !clickableNode.isClickable) {
+                clickableNode = clickableNode.parent
+            }
+            if (clickableNode?.isEnabled == true &&
+                clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
+                return true
+            }
         }
-        return clickableNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        return false
     }
 
     override fun performInputText(targetTextOrId: String?, text: String): Boolean {
@@ -104,32 +152,48 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     private fun collectNodes(
         node: AccessibilityNodeInfo?,
         out: MutableList<UiNodeSummary>,
-        maxNodes: Int
+        maxNodes: Int,
+        depth: Int
     ) {
         if (node == null || out.size >= maxNodes) return
         val text = node.text?.toString()?.takeIf { it.isNotBlank() }
         val desc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
         val viewId = node.viewIdResourceName?.takeIf { it.isNotBlank() }
-        if (text != null || desc != null || node.isClickable || node.isEditable) {
+        val cls = node.className?.toString()
+        val role = cls?.substringAfterLast('.')
+        if (text != null || desc != null || node.isClickable || node.isEditable || node.isPassword) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            @Suppress("DEPRECATION")
+            val checkedState = if (node.isCheckable) node.isChecked else null
             out += UiNodeSummary(
                 viewId = viewId,
-                text = text,
+                text = if (node.isPassword) null else text,
                 contentDescription = desc,
-                className = node.className?.toString(),
+                className = cls,
                 clickable = node.isClickable,
-                editable = node.isEditable
+                editable = node.isEditable,
+                role = role,
+                bounds = UiBounds(rect.left, rect.top, rect.right, rect.bottom),
+                enabled = node.isEnabled,
+                checked = checkedState,
+                scrollable = node.isScrollable,
+                focused = node.isFocused,
+                password = node.isPassword,
+                depth = depth
             )
         }
         for (i in 0 until node.childCount) {
             if (out.size >= maxNodes) break
-            collectNodes(node.getChild(i), out, maxNodes)
+            collectNodes(node.getChild(i), out, maxNodes, depth + 1)
         }
     }
 
     private fun findMatchingNode(
         root: AccessibilityNodeInfo,
         query: String,
-        editableOnly: Boolean = false
+        editableOnly: Boolean = false,
+        roleFilter: String? = null
     ): AccessibilityNodeInfo? {
         val norm = query.trim().lowercase()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -139,7 +203,9 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
             val matchesText = cur.text?.toString()?.lowercase()?.contains(norm) == true
             val matchesDesc = cur.contentDescription?.toString()?.lowercase()?.contains(norm) == true
             val matchesId = cur.viewIdResourceName?.lowercase()?.contains(norm) == true
-            if ((matchesText || matchesDesc || matchesId) && (!editableOnly || cur.isEditable)) {
+            val matchesRole = roleFilter == null ||
+                cur.className?.toString()?.contains(roleFilter, ignoreCase = true) == true
+            if (cur.isEnabled && (matchesText || matchesDesc || matchesId) && matchesRole && (!editableOnly || cur.isEditable)) {
                 return cur
             }
             for (i in 0 until cur.childCount) {
@@ -154,7 +220,7 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
         queue.add(root)
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
-            if (cur.isEditable) return cur
+            if (cur.isEditable && cur.isEnabled) return cur
             for (i in 0 until cur.childCount) {
                 cur.getChild(i)?.let { queue.add(it) }
             }
@@ -167,7 +233,7 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
         queue.add(root)
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
-            if (cur.isScrollable) return cur
+            if (cur.isScrollable && cur.isEnabled) return cur
             for (i in 0 until cur.childCount) {
                 cur.getChild(i)?.let { queue.add(it) }
             }

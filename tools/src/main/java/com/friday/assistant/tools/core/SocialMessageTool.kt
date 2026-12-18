@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import com.friday.assistant.automation.ScreenActionType
 import com.friday.assistant.automation.ScreenAutomationEngine
+import com.friday.assistant.automation.SemanticSelector
 import com.friday.assistant.core.logging.SafeLog
 import com.friday.assistant.core.safety.ActionCategory
 import com.friday.assistant.core.safety.RiskLevel
@@ -20,7 +21,6 @@ import com.friday.assistant.tools.objectSchema
 import com.friday.assistant.tools.str
 import com.friday.assistant.tools.stringProp
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -213,12 +213,16 @@ class SocialMessageTool @Inject constructor(
                 ScreenControlPolicy.isAutomationPermitted(waPackage, allowlist) &&
                 screenEngine.isAccessibilityConnected.value
             ) {
-                delay(1_100L)
-                val clickOutcome = screenEngine.executeStep(
-                    action = ScreenActionType.CLICK_NODE,
-                    target = "Send"
-                )
-                sentViaAccessibility = clickOutcome.success
+                val snapshot = screenEngine.awaitWindowTransition(expectedPackage = waPackage, timeoutMs = 1_500L)
+                if (snapshot == null || !snapshot.sensitiveDetection.isSensitive) {
+                    val clickOutcome = screenEngine.executeStep(
+                        action = ScreenActionType.CLICK_NODE,
+                        target = "Send",
+                        expectedPackage = waPackage,
+                        selector = SemanticSelector(query = "Send", clickableOnly = true)
+                    )
+                    sentViaAccessibility = clickOutcome.success
+                }
             }
 
             val summary = if (sentViaAccessibility) {
