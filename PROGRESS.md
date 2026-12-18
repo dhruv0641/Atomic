@@ -233,4 +233,30 @@ Audit the complete repository per `MASTER_IMPLEMENTATION.md` §5, establish Git 
 ### Next implementation step
 Complete `docs/engineering/*`, build & test the Codex + Antigravity overnight orchestrator (`ORCH-1..5`), then execute Phase 1 (Priority 0) voice reliability & baseline defect fixes.
 
+---
+
+## Milestone: Phase 1 (Priority 0) — Voice Reliability & Baseline Defect Fixes (2026-12-18)
+
+### Objective
+Resolve all P0 voice/wake reliability bugs, microphone ownership deadlocks, quiet-speech DSP defects, Gemini metadata edge cases, baseline Lint failures, instrumentation isolation races, and boot/upgrade recovery issues (`P1-1`..`P1-8`).
+
+### Root cause & fixes implemented
+1. **`P1-1` (Sherpa `"Atomic"`/`"Hey Atomic"` KWS):** Expanded `WakeKeywords.kt` with CMU ARPAbet variants (`en-IN` & `en-US`) and added 0.25s leading-silence priming in `SherpaWakeWordEngine.evaluatePcm16kHz`, eliminating `Friday:AtomicWake` endless `PARTIAL_WAKE_LOCK` + continuous `SpeechRecognizer` standby.
+2. **`P1-2` (Deterministic Mic Ownership):** Added `AudioSessionManager` + non-blocking `AudioRecord.stop()` before bounded join outside `lifecycleMutex`, `ERROR_DEAD_OBJECT` auto-recovery, and stale-callback filtering across `:core`, `:wake`, and `:voice`.
+3. **`P1-3` (Quiet Speech & Diagnostics):** Upgraded `SpeechInputGain` with adaptive noise-floor tracking, SNR gating, soft tanh limiter, clipping detection, route-aware calibration, `PcmPreRollRingBuffer`, and `isClientSilenced` diagnostics surfaced to controller and Home UI.
+4. **`P1-4` (Gemini Tool Metadata):** Verified and unit-tested `thought_signature` / `extra_content` preservation across streaming deltas and non-streaming tool calls in `OpenAiCompatibleTextProvider`.
+5. **`P1-5` (Lint):** Resolved all 6 baseline Lint errors (`CallContactTool`, `tools/AndroidManifest.xml`, `plugins/AndroidManifest.xml`, `HistoryScreen`, `MemoryScreen`).
+6. **`P1-6` + `P1-8` (Test Determinism & 50x Stress):** Added strict `@Before`/`@After` cleanup in `PhaseSSpikeInstrumentedTest`, `Phase2ProvidersVoiceInstrumentedTest`, and `Phase4WakeSystemInstrumentedTest`; added `spike4` (`Atomic`/`Hey Atomic` TTS) and `fiftyConsecutiveWakeAndConversationHandoversNeverDeadlockOrLeak`.
+7. **`P1-7` (Recovery & Visibility):** Added `FridayBootAndPackageReceiver`, `AccessibilityBridgeState`, and `WakeRecoveryNotifier` for boot/package-upgrade recovery and actionable permission/service UI banners.
+
+### Build & test results
+- `.\gradlew.bat testDebugUnitTest lintDebug --no-configuration-cache --console=plain`: **32 suites, 89 tests passed, 0 failed, 0 skipped; 0 lint errors**.
+- OnePlus 12 (`CPH2573`) `PhaseSSpikeInstrumentedTest`: **4/4 passed** (`14.932s`).
+- OnePlus 12 Full Combined (`-e package com.friday.assistant`): **31/31 passed** (`171.483s`).
+- OnePlus 12 Varied-Order (`Phase4 -> Phase2 -> PhaseS`): **19/19 passed** (`140.071s`).
+- `dumpsys power`: `0` active `Friday` wakelocks; `adb logcat -d`: `REAL_SECRET_LEAKS=0`.
+
+### Next implementation step
+Execute Phase 2 (`P2-1`..`P2-8`): authoritative `VoiceState` machine, `VoiceConversationController` decomposition, multilingual streaming ASR evaluation, pre-roll integration, full-duplex barge-in (`<=250ms`), incremental TTS & BT/telephony recovery.
+
 

@@ -106,6 +106,7 @@ private fun FridayRoot(
     val conversationState by homeViewModel.conversationState.collectAsStateWithLifecycle()
     val wakeState by homeViewModel.wakeState.collectAsStateWithLifecycle()
     val wakeDiagnostics by homeViewModel.wakeDiagnostics.collectAsStateWithLifecycle()
+    val accessibilityState by homeViewModel.accessibilityState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(FridayTab.HOME) }
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
 
@@ -157,6 +158,7 @@ private fun FridayRoot(
                         conversationState = conversationState,
                         wakeState = wakeState,
                         wakeDiagnostics = wakeDiagnostics,
+                        accessibilityState = accessibilityState,
                         onToggleWakeWord = homeViewModel::onToggleWakeWord,
                         onTogglePrivateMode = homeViewModel::onTogglePrivateMode,
                         onPushToTalkStart = homeViewModel::onPushToTalkStart,
@@ -171,6 +173,8 @@ private fun FridayRoot(
                         onSelectConfirmationCandidate = homeViewModel::onSelectConfirmationCandidate,
                         onConfirmPendingAction = homeViewModel::onConfirmPendingAction,
                         onCancelPendingAction = homeViewModel::onCancelPendingAction,
+                        onResumeWake = homeViewModel::onResumeWake,
+                        onOpenAccessibilitySettings = homeViewModel::onOpenAccessibilitySettings,
                         onOpenSettings = { currentTab = FridayTab.SETTINGS },
                         onOpenPermissions = { showOnboarding = true },
                         modifier = contentModifier

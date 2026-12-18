@@ -1,11 +1,15 @@
 package com.friday.assistant.ui.home
 
 import android.content.Context
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.friday.assistant.settings.BatteryMode
 import com.friday.assistant.settings.SettingsRepository
+import com.friday.assistant.system.AccessibilityBridgeSnapshot
+import com.friday.assistant.system.AccessibilityBridgeState
 import com.friday.assistant.system.FridayAssistantService
+import com.friday.assistant.system.OxygenOsGuideHelper
 import com.friday.assistant.voice.ConversationUiState
 import com.friday.assistant.voice.VoiceConversationController
 import com.friday.assistant.wake.SherpaWakeWordEngine
@@ -25,19 +29,41 @@ class HomeViewModel @Inject constructor(
     private val voiceController: VoiceConversationController,
     private val settingsRepository: SettingsRepository,
     private val wakeRuntimeRegistry: WakeRuntimeRegistry,
-    private val wakeWordEngine: SherpaWakeWordEngine
+    private val wakeWordEngine: SherpaWakeWordEngine,
+    private val accessibilityBridgeState: AccessibilityBridgeState
 ) : ViewModel() {
 
     val conversationState: StateFlow<ConversationUiState> = voiceController.uiState
     val wakeState: StateFlow<WakeRuntimeSnapshot> = wakeRuntimeRegistry.state
     val wakeDiagnostics: StateFlow<WakeCaptureDiagnostics> = wakeWordEngine.diagnostics
+    val accessibilityState: StateFlow<AccessibilityBridgeSnapshot> = accessibilityBridgeState.state
 
     fun syncWakeServiceIfEnabled() {
         viewModelScope.launch {
+            val sysSnapshot = OxygenOsGuideHelper.inspect(context)
+            accessibilityBridgeState.syncSettingsStatus(sysSnapshot.isAccessibilityEnabled)
             val settings = settingsRepository.settings.first()
             if (settings.wakeWordEnabled && settings.batteryMode != BatteryMode.BATTERY_SAVER) {
                 FridayAssistantService.startOrSync(context)
             }
+        }
+    }
+
+    fun onResumeWake() {
+        viewModelScope.launch {
+            val current = settingsRepository.settings.first()
+            if (!current.wakeWordEnabled) {
+                settingsRepository.update { it.copy(wakeWordEnabled = true) }
+            }
+            FridayAssistantService.startOrSync(context)
+        }
+    }
+
+    fun onOpenAccessibilitySettings() {
+        runCatching {
+            val intent = OxygenOsGuideHelper.buildAccessibilitySettingsIntent()
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
         }
     }
 

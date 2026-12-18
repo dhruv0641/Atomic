@@ -13,8 +13,8 @@
 |---|---|---:|---:|---:|---|
 | **Phase 0** | Audit, Git Checkpoint, Device Inspection & Baseline Docs | 7 | 7 | 100% | DONE |
 | **Orchestrator** | Codex Primary + Antigravity Fallback Overnight Runner & Tests | 5 | 5 | 100% | DONE |
-| **Phase 1 (P0)** | Voice Reliability, Mic Ownership, Quiet Speech, Gemini Metadata, Test Stability & Lint | 0 | 8 | 0% | IN_PROGRESS |
-| **Phase 2** | Unified Conversation Engine, Streaming ASR/TTS, Barge-In, Multilingual, BT/Telephony | 0 | 8 | 0% | TODO |
+| **Phase 1 (P0)** | Voice Reliability, Mic Ownership, Quiet Speech, Gemini Metadata, Test Stability & Lint | 8 | 8 | 100% | DONE |
+| **Phase 2** | Unified Conversation Engine, Streaming ASR/TTS, Barge-In, Multilingual, BT/Telephony | 0 | 8 | 0% | IN_PROGRESS |
 | **Phase 3** | Centralized Intelligence Orchestrator, Intent Router, Planner, Auth, Verifier & Replanning | 0 | 8 | 0% | TODO |
 | **Phase 4** | Expanded Android & Application Control, OxygenOS Reliability & File/Email/System Flows | 0 | 7 | 0% | TODO |
 | **Phase 5** | Personal Memory Upgrade, Hybrid Retrieval, Corrections, Task/Procedural Memory & Private Mode | 0 | 7 | 0% | TODO |
@@ -23,7 +23,7 @@
 | **Phase 8** | Local Intelligence Benchmarks (SM8650 CPU/GPU/NPU) & Resource-Aware Model Routing | 0 | 6 | 0% | TODO |
 | **Phase 9** | Companion Computer (OnePlus 12 ↔ Dell G15) Secure Pairing & Capability Protocol | 0 | 7 | 0% | TODO |
 | **Phase 10** | Production Hardening, 100-Scenario Eval Harness, Battery/Thermal Soak & Signed Release | 0 | 9 | 0% | TODO |
-| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **12** | **86** | **14%** | **IN_PROGRESS** |
+| **TOTAL** | **All Phases (0–10 + Orchestrator)** | **20** | **86** | **23%** | **IN_PROGRESS** |
 
 > **Rule:** Mark a task `[x]` (`DONE`) **only** after code + build + test/device verification pass cleanly. Mark `[!]` (`BLOCKED`) if human action or unavailable hardware prevents completion, and continue independent tasks.
 
@@ -49,15 +49,15 @@
 
 ---
 
-## Phase 1 (Priority 0) — Voice Reliability & Baseline Defect Fixes (`0/8` — `0%`)
-- [ ] **P1-1:** Eliminate `Friday:AtomicWake` endless `PARTIAL_WAKE_LOCK` + continuous `SpeechRecognizer` loop; keep standby lightweight and wakelock-bounded. (`TODO`)
-- [ ] **P1-2:** Implement deterministic microphone ownership (`AudioSessionManager`) with unique session IDs, non-deadlocking bounded shutdown (fix `SherpaWakeWordEngine` mutex+join & `MicrophonePcmSource` blocking `AudioRecord.read`), `ERROR_DEAD_OBJECT` recovery, and stale-callback dropping. (`TODO`)
-- [ ] **P1-3:** Upgrade `SpeechInputGain` / audio capture diagnostics: adaptive noise-floor estimation, SNR gating, soft limiter, clipping detection, pre-roll ring buffer, route-aware calibration, and `isClientSilenced` UI/controller surfacing. (`TODO`)
-- [ ] **P1-4:** Audit & harden Gemini function-call `thought_signature` / `extra_content` preservation across streaming/non-streaming OpenAI-compatible and native Gemini Live protocols with sanitized regression fixtures. (`TODO`)
-- [ ] **P1-5:** Fix baseline lint errors (`CallContactTool` `[MissingPermission]`, `BuiltInPlugins` `[MissingPermission]`, `HistoryScreen`/`MemoryScreen` `[NonObservableLocale]`) so full `lintDebug` passes across all 10 modules. (`TODO`)
-- [ ] **P1-6:** Fix instrumentation isolation & baseline failures (`diagnoseLiveMicAndSpeechRecognizerOnDevice`, `wakeCaptureContinuesWhenActivityIsBackgrounded`, `wakeFgsStartsCapturesBenchmarkHandoverAndRespectsBatteryModesAndStop`, and combined `PhaseSSpike` handover race). (`TODO`)
-- [ ] **P1-7:** Harden Accessibility & Wake-service recovery across upgrades, process recreation, permission revocation, and `BOOT_COMPLETED` / user-visible resume guidance. (`TODO`)
-- [ ] **P1-8:** Verify 50–100 consecutive mic/wake handovers, cancellations, and combined instrumented suite in varied order on OnePlus 12 without deadlock or resource leaks. (`TODO`)
+## Phase 1 (Priority 0) — Voice Reliability & Baseline Defect Fixes (`8/8` — `100%`)
+- [x] **P1-1:** Eliminate `Friday:AtomicWake` endless `PARTIAL_WAKE_LOCK` + continuous `SpeechRecognizer` loop; keep standby lightweight and wakelock-bounded. (`DONE`)
+- [x] **P1-2:** Implement deterministic microphone ownership (`AudioSessionManager`) with unique session IDs, non-deadlocking bounded shutdown (fix `SherpaWakeWordEngine` mutex+join & `MicrophonePcmSource` blocking `AudioRecord.read`), `ERROR_DEAD_OBJECT` recovery, and stale-callback dropping. (`DONE`)
+- [x] **P1-3:** Upgrade `SpeechInputGain` / audio capture diagnostics: adaptive noise-floor estimation, SNR gating, soft limiter, clipping detection, pre-roll ring buffer, route-aware calibration, and `isClientSilenced` UI/controller surfacing. (`DONE`)
+- [x] **P1-4:** Audit & harden Gemini function-call `thought_signature` / `extra_content` preservation across streaming/non-streaming OpenAI-compatible and native Gemini Live protocols with sanitized regression fixtures. (`DONE`)
+- [x] **P1-5:** Fix baseline lint errors (`CallContactTool` `[MissingPermission]`, `BuiltInPlugins` `[MissingPermission]`, `HistoryScreen`/`MemoryScreen` `[NonObservableLocale]`) so full `lintDebug` passes across all 10 modules. (`DONE`)
+- [x] **P1-6:** Fix instrumentation isolation & baseline failures (`diagnoseLiveMicAndSpeechRecognizerOnDevice`, `wakeCaptureContinuesWhenActivityIsBackgrounded`, `wakeFgsStartsCapturesBenchmarkHandoverAndRespectsBatteryModesAndStop`, and combined `PhaseSSpike` handover race). (`DONE`)
+- [x] **P1-7:** Harden Accessibility & Wake-service recovery across upgrades, process recreation, permission revocation, and `BOOT_COMPLETED` / user-visible resume guidance. (`DONE`)
+- [x] **P1-8:** Verify 50–100 consecutive mic/wake handovers, cancellations, and combined instrumented suite in varied order on OnePlus 12 without deadlock or resource leaks. (`DONE`)
 
 ---
 

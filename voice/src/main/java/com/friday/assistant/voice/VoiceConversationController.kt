@@ -10,12 +10,15 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.os.Process
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.friday.assistant.core.audio.AudioClientRole
+import com.friday.assistant.core.audio.AudioSessionManager
 import com.friday.assistant.core.audit.AuditEvent
 import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.logging.SafeLog
@@ -120,6 +123,10 @@ data class ConversationUiState(
     val pendingConfirmation: PendingConfirmationUi? = null,
     val messages: List<ConversationMessage> = emptyList(),
     val inputLevelDbfs: Float = -90f,
+    val noiseFloorDbfs: Float = -90f,
+    val snrDb: Float = 0f,
+    val isClientSilenced: Boolean = false,
+    val activeAudioDevice: String? = null,
     val lastFirstAudioLatencyMs: Long? = null,
     val lastWakeToListeningMs: Long? = null,
     val aecActive: Boolean = false
@@ -146,8 +153,38 @@ class VoiceConversationController @Inject constructor(
     private val latencyTracker: LatencyTracker,
     private val auditLogger: AuditLogger,
     private val wakeWordEngine: WakeWordEngine,
-    private val memoryStore: MemoryStore
+    private val memoryStore: MemoryStore,
+    private val audioSessionManager: AudioSessionManager
 ) {
+    constructor(
+        context: Context,
+        coordinator: FailoverProviderCoordinator,
+        settingsRepository: SettingsRepository,
+        providerRepository: ProviderRepository,
+        sileroVad: SherpaSileroVad,
+        liveAsrSession: LiveAsrSession,
+        ttsSpeechEngine: TtsSpeechEngine,
+        toolRegistry: ToolRegistry,
+        latencyTracker: LatencyTracker,
+        auditLogger: AuditLogger,
+        wakeWordEngine: WakeWordEngine,
+        memoryStore: MemoryStore
+    ) : this(
+        context = context,
+        coordinator = coordinator,
+        settingsRepository = settingsRepository,
+        providerRepository = providerRepository,
+        sileroVad = sileroVad,
+        liveAsrSession = liveAsrSession,
+        ttsSpeechEngine = ttsSpeechEngine,
+        toolRegistry = toolRegistry,
+        latencyTracker = latencyTracker,
+        auditLogger = auditLogger,
+        wakeWordEngine = wakeWordEngine,
+        memoryStore = memoryStore,
+        audioSessionManager = AudioSessionManager()
+    )
+
     constructor(
         context: Context,
         coordinator: FailoverProviderCoordinator,
@@ -172,7 +209,8 @@ class VoiceConversationController @Inject constructor(
         latencyTracker = latencyTracker,
         auditLogger = auditLogger,
         wakeWordEngine = wakeWordEngine,
-        memoryStore = NoOpMemoryStore
+        memoryStore = NoOpMemoryStore,
+        audioSessionManager = AudioSessionManager()
     )
 
     private sealed interface GateDecision {
@@ -192,6 +230,10 @@ class VoiceConversationController @Inject constructor(
 
     private var sessionJob: Job? = null
     private var captureJob: Job? = null
+    @Volatile
+    private var activeCaptureAudioRecord: AudioRecord? = null
+    @Volatile
+    private var captureStopRequested: Boolean = false
     private var playbackJob: Job? = null
     private var asrJob: Job? = null
     private val conversationActive = AtomicBoolean(false)
@@ -727,8 +769,7 @@ class VoiceConversationController @Inject constructor(
             runCatching { liveAsrSession.cancel() }
             ttsSpeechEngine.stop()
             sessionAudioMutex.withLock {
-                runCatching { captureJob?.cancelAndJoin() }
-                captureJob = null
+                stopAndAwaitCaptureLocked()
                 sessionFocusRequest = null
             }
             runCatching { playbackQueue.close() }
@@ -751,6 +792,7 @@ class VoiceConversationController @Inject constructor(
                     activeProviderModel = null,
                     activeProviderType = null,
                     inputLevelDbfs = -90f,
+                    isClientSilenced = false,
                     aecActive = false
                 )
             }
@@ -767,8 +809,7 @@ class VoiceConversationController @Inject constructor(
                 val active = coordinator.activeProvider.value
                 if (active?.type?.isRestTextProvider == true) {
                     sessionAudioMutex.withLock {
-                        captureJob?.cancelAndJoin()
-                        captureJob = null
+                        stopAndAwaitCaptureLocked()
                         val audio = context.getSystemService(AudioManager::class.java)
                         val bluetooth = audio.availableCommunicationDevices.any {
                             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
@@ -932,8 +973,7 @@ class VoiceConversationController @Inject constructor(
             micHeldByAsr.set(true)
             val wasActive = _uiState.value.isSessionActive && sessionJob?.isActive == true
             if (captureJob != null) {
-                runCatching { captureJob?.cancelAndJoin() }
-                captureJob = null
+                stopAndAwaitCaptureLocked()
             }
             if (wasActive) {
                 val hasBluetoothMic = audioManager.availableCommunicationDevices.any {
@@ -1031,6 +1071,16 @@ class VoiceConversationController @Inject constructor(
                                     )
                                 )
                             }
+                        }
+                    },
+                    onCaptureTelemetry = { telemetry ->
+                        _uiState.update { state ->
+                            state.copy(
+                                isClientSilenced = telemetry.isClientSilenced,
+                                activeAudioDevice = telemetry.activeAudioDevice ?: state.activeAudioDevice,
+                                noiseFloorDbfs = telemetry.noiseFloorDbfs,
+                                snrDb = telemetry.snrDb
+                            )
                         }
                     }
                 )
@@ -1527,9 +1577,26 @@ class VoiceConversationController @Inject constructor(
 
     internal fun isStopPhrase(phrase: String): Boolean = isStopCommand(phrase)
 
+    private suspend fun stopAndAwaitCaptureLocked() {
+        val job = captureJob
+        captureJob = null
+        captureStopRequested = true
+        runCatching {
+            val rec = activeCaptureAudioRecord
+            if (rec?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                rec.stop()
+            }
+        }
+        if (job != null) {
+            job.cancel()
+            withTimeoutOrNull(1_500L) { job.join() }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun runMicCaptureAndBargeInLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        captureStopRequested = false
         val minBuf = AudioRecord.getMinBufferSize(
             CAPTURE_SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
@@ -1544,8 +1611,25 @@ class VoiceConversationController @Inject constructor(
         var audioRecord: AudioRecord? = null
         var aec: AcousticEchoCanceler? = null
         var vadSession: SherpaSileroVad.Session? = null
+        var recordingCallback: AudioManager.AudioRecordingCallback? = null
+        var leaseId: Long? = null
 
         try {
+            val lease = audioSessionManager.acquire(
+                role = AudioClientRole.CONVERSATION_STREAM,
+                ownerTag = "VoiceControllerBargeIn"
+            ) {
+                captureStopRequested = true
+                runCatching {
+                    val rec = activeCaptureAudioRecord
+                    if (rec?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        rec.stop()
+                    }
+                }
+            }
+            leaseId = lease.sessionId
+            if (captureStopRequested || !currentCoroutineContext().isActive) return
+
             audioRecord = AudioRecord.Builder()
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setAudioFormat(format)
@@ -1555,6 +1639,32 @@ class VoiceConversationController @Inject constructor(
             if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
                 SafeLog.e(TAG, "VOICE_COMMUNICATION AudioRecord failed to initialize")
                 return
+            }
+            activeCaptureAudioRecord = audioRecord
+
+            val sessionIdForCb = lease.sessionId
+            val clientAudioSessionId = audioRecord.audioSessionId
+            recordingCallback = object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                    if (captureStopRequested || !audioSessionManager.isLeaseActive(sessionIdForCb)) {
+                        audioSessionManager.recordStaleCallbackDropped()
+                        return
+                    }
+                    val mine = configs.firstOrNull {
+                        it.clientAudioSessionId == clientAudioSessionId
+                    } ?: return
+                    val silenced = mine.isClientSilenced
+                    val dev = mine.audioDevice?.let { "${it.productName} (type=${it.type})" }
+                    _uiState.update {
+                        it.copy(
+                            isClientSilenced = silenced,
+                            activeAudioDevice = dev ?: it.activeAudioDevice
+                        )
+                    }
+                }
+            }
+            runCatching {
+                audioRecord.registerAudioRecordingCallback({ it.run() }, recordingCallback)
             }
 
             if (AcousticEchoCanceler.isAvailable()) {
@@ -1573,7 +1683,7 @@ class VoiceConversationController @Inject constructor(
             var levelThrottleCounter = 0
             var playbackLogCounter = 0
 
-            while (currentCoroutineContext().isActive && _uiState.value.isSessionActive) {
+            while (currentCoroutineContext().isActive && _uiState.value.isSessionActive && !captureStopRequested) {
                 val activeType = _uiState.value.activeProviderType
                 val pauseForAsr = micHeldByAsr.get() ||
                     (activeType?.isRestTextProvider == true && !ttsSpeechEngine.isSpeaking.value)
@@ -1588,6 +1698,15 @@ class VoiceConversationController @Inject constructor(
                 }
 
                 val read = audioRecord.read(windowShorts, 0, windowShorts.size, AudioRecord.READ_BLOCKING)
+                if (read < 0) {
+                    if (read == AudioRecord.ERROR_DEAD_OBJECT) {
+                        audioSessionManager.recordDeadObjectRecovery()
+                        SafeLog.w(TAG, "Barge-in AudioRecord ERROR_DEAD_OBJECT; exiting capture loop")
+                        break
+                    }
+                    delay(10L)
+                    continue
+                }
                 if (read != VAD_WINDOW_SIZE) {
                     delay(10L)
                     continue
@@ -1658,6 +1777,10 @@ class VoiceConversationController @Inject constructor(
                 SafeLog.e(TAG, "Capture/barge-in loop error", t)
             }
         } finally {
+            activeCaptureAudioRecord = null
+            recordingCallback?.let { cb ->
+                runCatching { audioRecord?.unregisterAudioRecordingCallback(cb) }
+            }
             runCatching { aec?.release() }
             runCatching {
                 if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -1666,6 +1789,7 @@ class VoiceConversationController @Inject constructor(
                 audioRecord?.release()
             }
             runCatching { vadSession?.close() }
+            leaseId?.let { audioSessionManager.release(it) }
         }
     }
 
@@ -2042,7 +2166,11 @@ class VoiceConversationController @Inject constructor(
         runCatching { liveAsrSession.cancel() }
         ttsSpeechEngine.stop()
         runCatching { coordinator.disconnect() }
-        sessionJob?.cancelAndJoin()
+        sessionAudioMutex.withLock {
+            stopAndAwaitCaptureLocked()
+        }
+        sessionJob?.cancel()
+        withTimeoutOrNull(2_000L) { sessionJob?.join() }
         sessionJob = null
         connectedSignal = null
         _uiState.update {
@@ -2054,6 +2182,7 @@ class VoiceConversationController @Inject constructor(
                 activeProviderModel = null,
                 activeProviderType = null,
                 inputLevelDbfs = -90f,
+                isClientSilenced = false,
                 aecActive = false,
                 statusNote = note
             )

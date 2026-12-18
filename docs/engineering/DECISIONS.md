@@ -15,3 +15,8 @@
 - **Problem:** Unattended multi-hour autonomous execution requires using Codex CLI until quota exhaustion, then seamlessly handing off to Antigravity CLI without concurrent file corruption or lost state.
 - **Selected Approach:** PowerShell orchestrator holding `.orchestrator/repo.lock` (PID + liveness check), dispatching 1 bounded task per invocation against shared `TASK_TRACKER.md`/`PROGRESS.md`, committing local Git checkpoints only on verified passes, and polling quota reset windows when both CLIs hit usage limits.
 - **Trade-offs:** Slightly more inter-invocation prompt startup overhead (~5–10s), in exchange for strict single-writer safety and full session recovery.
+
+## ADR-004: Replace `Friday:AtomicWake` SpeechRecognizer Loop with Sherpa-ONNX ARPAbet Variants + Priming
+- **Problem:** Continuous `SpeechRecognizer` standby for `"Atomic"` held an indefinite `PARTIAL_WAKE_LOCK` (`1h11m+`) and stalled mic handovers.
+- **Selected Approach:** Expand CMU ARPAbet phoneme variants for `"atomic"` and `"hey atomic"` in `WakeKeywords.kt` and prime chunked Zipformer2 with `0.25s` leading silence in `SherpaWakeWordEngine.evaluatePcm16kHz`.
+- **Verification:** `PhaseSSpikeInstrumentedTest#spike4` achieved 5/5 en-IN/en-US TTS triggers and 0/4 false positives without any wake lock or `SpeechRecognizer` loop.

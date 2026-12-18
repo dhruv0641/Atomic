@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,7 +60,6 @@ import com.friday.assistant.ui.theme.FridayGreen
 import com.friday.assistant.ui.theme.FridayRed
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -396,7 +396,7 @@ private fun MemoryItemCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val dateLabel = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+    val dateLabel = SimpleDateFormat("dd MMM HH:mm", LocalLocale.current.platformLocale)
         .format(Date(item.updatedAtMs))
 
     Card(

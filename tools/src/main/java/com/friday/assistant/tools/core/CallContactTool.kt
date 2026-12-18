@@ -124,10 +124,9 @@ class CallContactTool @Inject constructor(
         val label = args.str("resolved_name") ?: number
         val telUri = Uri.fromParts("tel", number, null)
 
-        val hasCallPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
             PackageManager.PERMISSION_GRANTED
-
-        if (hasCallPhone) {
+        ) {
             return try {
                 val telecom = context.getSystemService(TelecomManager::class.java)
                 if (telecom != null) {

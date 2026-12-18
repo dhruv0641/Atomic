@@ -1,6 +1,7 @@
 package com.friday.assistant.system
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -17,10 +18,12 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     }
 
     private val engine: ScreenAutomationEngine by lazy { entryPoint.screenAutomationEngine() }
+    private val bridgeState: AccessibilityBridgeState by lazy { entryPoint.accessibilityBridgeState() }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         engine.attachBridge(this)
+        bridgeState.onConnected()
         SafeLog.i(TAG, "FridayAccessibilityService connected (allowlist-only)")
     }
 
@@ -29,11 +32,20 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     }
 
     override fun onInterrupt() {
+        bridgeState.onInterrupted()
         SafeLog.w(TAG, "FridayAccessibilityService interrupted")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        engine.detachBridge()
+        bridgeState.onDisconnected()
+        SafeLog.w(TAG, "FridayAccessibilityService unbound")
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         engine.detachBridge()
+        bridgeState.onDisconnected()
         super.onDestroy()
     }
 

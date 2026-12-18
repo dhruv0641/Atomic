@@ -13,7 +13,9 @@ import com.friday.assistant.wake.SherpaWakeWordEngine
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -26,6 +28,31 @@ import kotlin.coroutines.resume
 class PhaseSSpikeInstrumentedTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+
+    @Before
+    fun ensureCleanAudioBeforeSpike(): Unit = runBlocking {
+        val ep = dagger.hilt.android.EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            com.friday.assistant.system.FridaySystemEntryPoint::class.java
+        )
+        ep.voiceController().interrupt()
+        ep.voiceController().endSession()
+        ep.wakeWordEngine().stop()
+        com.friday.assistant.system.FridayAssistantService.stopService(context)
+        ep.audioSessionManager().revokeCurrent()
+    }
+
+    @After
+    fun cleanAudioAfterSpike(): Unit = runBlocking {
+        val ep = dagger.hilt.android.EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            com.friday.assistant.system.FridaySystemEntryPoint::class.java
+        )
+        ep.voiceController().interrupt()
+        ep.wakeWordEngine().stop()
+        com.friday.assistant.system.FridayAssistantService.stopService(context)
+        ep.audioSessionManager().revokeCurrent()
+    }
 
     @Test
     fun spike1_ttsHeyFridayTriggersAndNegativesDoNot() = runBlocking {
@@ -163,6 +190,90 @@ class PhaseSSpikeInstrumentedTest {
         assertTrue("Expected audio mode restored to modeBefore (${res.modeBefore}), got ${res.modeAfter}", res.modeAfter == res.modeBefore)
         assertTrue("Expected speaker routed = true", res.speakerRouted)
         assertTrue("Expected mic not silenced during playback", !res.micSilencedDuringPlayback)
+    }
+
+    @Test
+    fun spike4_ttsAtomicAndHeyAtomicTriggerSherpaAndNegativesDoNot() = runBlocking {
+        val wakeEngine = SherpaWakeWordEngine(context)
+        var tts: TextToSpeech? = null
+        try {
+            val initOk = withTimeoutOrNull(10_000L) {
+                suspendCancellableCoroutine { cont ->
+                    tts = TextToSpeech(context) { status ->
+                        if (cont.isActive) cont.resume(status == TextToSpeech.SUCCESS)
+                    }
+                }
+            } ?: false
+            assertTrue("TextToSpeech failed to initialize", initOk && tts != null)
+            val engine = tts!!
+            engine.language = Locale.forLanguageTag("en-IN")
+
+            val cases = listOf(
+                Triple("Atomic", Locale.forLanguageTag("en-IN"), true),
+                Triple("Hey Atomic", Locale.forLanguageTag("en-IN"), true),
+                Triple("Hey Atomic, turn on the flashlight", Locale.forLanguageTag("en-IN"), true),
+                Triple("Atomic", Locale.US, true),
+                Triple("Hey Atomic", Locale.US, true),
+                Triple("Hello world", Locale.forLanguageTag("en-IN"), false),
+                Triple("Good morning", Locale.US, false),
+                Triple("Automated testing", Locale.forLanguageTag("en-IN"), false),
+                Triple("Hey Adam", Locale.forLanguageTag("en-IN"), false)
+            )
+            var positiveHits = 0
+            var falsePositives = 0
+
+            for ((idx, tc) in cases.withIndex()) {
+                val (spokenPhrase, locale, expectedHit) = tc
+                engine.language = locale
+                val wakeKeyword = if (spokenPhrase == "Hey Atomic") "Hey Atomic" else "Atomic"
+                val wavFile = File(context.cacheDir, "inst_atomic_tts_$idx.wav")
+                wavFile.delete()
+                val synthOk = withTimeoutOrNull(10_000L) {
+                    suspendCancellableCoroutine { cont ->
+                        val uid = "atomic_inst_$idx"
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {}
+                            override fun onDone(utteranceId: String?) {
+                                if (utteranceId == uid && cont.isActive) cont.resume(true)
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                if (utteranceId == uid && cont.isActive) cont.resume(false)
+                            }
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                if (utteranceId == uid && cont.isActive) cont.resume(false)
+                            }
+                        })
+                        if (engine.synthesizeToFile(spokenPhrase, null, wavFile, uid) != TextToSpeech.SUCCESS) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                } ?: false
+                assertTrue("TTS synthesis failed for $spokenPhrase", synthOk && wavFile.exists())
+
+                val rawSamples = decodeWavTo16kMonoFloat(wavFile)
+                val hits = wakeEngine.evaluatePcm16kHz(
+                    samples = rawSamples,
+                    keywordsThreshold = 0.25f,
+                    keywordsScore = 1.5f,
+                    keyword = wakeKeyword
+                )
+                wavFile.delete()
+                SafeLog.i(
+                    TAG,
+                    "ATOMIC_TTS phrase='$spokenPhrase' loc=${locale.toLanguageTag()} kw='$wakeKeyword' len=${rawSamples.size} " +
+                        "hits25=${hits.map { it.keyword }}"
+                )
+                if (expectedHit && hits.isNotEmpty()) positiveHits++
+                if (!expectedHit && hits.isNotEmpty()) falsePositives++
+            }
+
+            assertTrue("Expected zero false positives for Atomic, got $falsePositives", falsePositives == 0)
+            assertTrue("Expected all 5 Atomic/Hey Atomic TTS phrases to trigger Sherpa KWS, got $positiveHits/5", positiveHits == 5)
+        } finally {
+            runCatching { tts?.stop() }
+            runCatching { tts?.shutdown() }
+        }
     }
 
     private fun decodeWavTo16kMonoFloat(wavFile: File): FloatArray {

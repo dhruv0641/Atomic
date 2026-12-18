@@ -46,6 +46,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -53,15 +54,59 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlinx.coroutines.flow.first
 
 @RunWith(AndroidJUnit4::class)
 class Phase2ProvidersVoiceInstrumentedTest {
 
     private val servers = mutableListOf<MockWebServer>()
+    private var savedWakeEnabled: Boolean? = null
+
+    private fun entryPoint(): com.friday.assistant.system.FridaySystemEntryPoint {
+        val appContext = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        return dagger.hilt.android.EntryPointAccessors.fromApplication(
+            appContext,
+            com.friday.assistant.system.FridaySystemEntryPoint::class.java
+        )
+    }
+
+    @Before
+    fun isolateMicAndWakeServiceBeforeTest(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ep = entryPoint()
+        val current = ep.settingsRepository().settings.first()
+        savedWakeEnabled = current.wakeWordEnabled
+        if (current.wakeWordEnabled) {
+            ep.settingsRepository().update { it.copy(wakeWordEnabled = false) }
+        }
+        com.friday.assistant.system.FridayAssistantService.stopService(context)
+        ep.voiceController().interrupt()
+        ep.voiceController().endSession()
+        ep.wakeWordEngine().stop()
+        ep.audioSessionManager().revokeCurrent()
+        withTimeout(3_000L) {
+            while (ep.wakeWordEngine().diagnostics.value.isCapturing ||
+                ep.wakeRuntimeRegistry().state.value.isServiceRunning
+            ) {
+                delay(25L)
+            }
+        }
+    }
 
     @After
-    fun tearDown() {
+    fun tearDown(): Unit = runBlocking {
         servers.forEach { runCatching { it.shutdown() } }
+        servers.clear()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val ep = entryPoint()
+        ep.voiceController().interrupt()
+        ep.voiceController().endSession()
+        ep.wakeWordEngine().stop()
+        ep.audioSessionManager().revokeCurrent()
+        com.friday.assistant.system.FridayAssistantService.stopService(context)
+        savedWakeEnabled?.let { wasEnabled ->
+            ep.settingsRepository().update { it.copy(wakeWordEnabled = wasEnabled) }
+        }
     }
 
     @Test
@@ -598,6 +643,7 @@ class Phase2ProvidersVoiceInstrumentedTest {
                 controller.endSession()
                 assertEquals(modeBefore, audioManager.mode)
             } finally {
+                runCatching { /* ensure clean shutdown */ }
                 tts.shutdown()
                 repoScope.cancel()
                 testDir.deleteRecursively()
@@ -726,6 +772,7 @@ class Phase2ProvidersVoiceInstrumentedTest {
                 }
 
                 // 2. Test LiveAsrSession real mic (on-device + fallback) while speaker plays speech
+                val ep = entryPoint()
                 val noopWake = object : WakeWordEngine {
                     override val detections: Flow<WakeDetectionEvent> = MutableStateFlow(
                         WakeDetectionEvent("Hey Friday", 0f, 0L)
@@ -733,7 +780,7 @@ class Phase2ProvidersVoiceInstrumentedTest {
                     override suspend fun start(keyword: String, sensitivity: Float, numThreads: Int) = Unit
                     override suspend fun stop() = Unit
                 }
-                val liveAsr = LiveAsrSession(context, OnDeviceAsrProbe(context, noopWake))
+                val liveAsr = LiveAsrSession(context, OnDeviceAsrProbe(context, noopWake), ep.audioSessionManager())
                 var minRms = 999f
                 var maxRms = -999f
                 val playJobAsr = launch(Dispatchers.IO) {
@@ -816,6 +863,7 @@ class Phase2ProvidersVoiceInstrumentedTest {
                 streamingStop.set(true)
                 playPipeJob.join()
                 pipeJob.join()
+                liveAsr.cancel()
                 com.friday.assistant.core.logging.SafeLog.i("MicDiag", "MIC_PIPE outcome=$pipeOutcome")
             } finally {
                 wavFile.delete()

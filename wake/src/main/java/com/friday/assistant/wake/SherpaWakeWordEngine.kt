@@ -11,8 +11,12 @@ import android.media.MediaRecorder
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
-import com.friday.assistant.core.logging.SafeLog
+import com.friday.assistant.core.audio.AudioClientRole
+import com.friday.assistant.core.audio.AudioInputRoute
+import com.friday.assistant.core.audio.AudioSessionManager
+import com.friday.assistant.core.audio.PcmPreRollRingBuffer
 import com.friday.assistant.core.audio.SpeechInputGain
+import com.friday.assistant.core.logging.SafeLog
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -24,7 +28,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executor
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -53,9 +57,14 @@ data class WakeCaptureDiagnostics(
     val isClientSilenced: Boolean = false,
     val framesProcessed: Long = 0L,
     val rmsDbfs: Float = -90f,
+    val noiseFloorDbfs: Float = -90f,
+    val snrDb: Float = 0f,
+    val appliedGain: Float = 1f,
+    val clippedSamples: Long = 0L,
     val decodeP50Us: Long = 0L,
     val decodeP95Us: Long = 0L,
     val activeAudioDevice: String? = null,
+    val audioSessionId: Long? = null,
     val keywordsThreshold: Float = 0.25f,
     val numThreads: Int = 1,
     val modelProfile: WakeModelProfile = WakeModelProfile.ZH_EN_PHONEME,
@@ -109,13 +118,25 @@ object PcmAudioMath {
 
 @Singleton
 class SherpaWakeWordEngine @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val audioSessionManager: AudioSessionManager
 ) : WakeWordEngine {
+
+    constructor(context: Context) : this(context, AudioSessionManager())
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lifecycleMutex = Mutex()
+    private val preRollBuffer = PcmPreRollRingBuffer(PcmPreRollRingBuffer.DEFAULT_PREROLL_SAMPLES)
+
     @Volatile
     private var captureJob: Job? = null
+    @Volatile
+    private var activeAudioRecord: AudioRecord? = null
+    @Volatile
+    private var activeLeaseId: Long? = null
+    @Volatile
+    private var stopRequested: Boolean = false
+
     private var cachedSpotter: KeywordSpotter? = null
     private var cachedThreshold: Float? = null
     private var cachedThreads: Int? = null
@@ -136,8 +157,9 @@ class SherpaWakeWordEngine @Inject constructor(
             if (captureJob?.isActive == true && activeKeywords == keywords &&
                 _diagnostics.value.keywordsThreshold == threshold && _diagnostics.value.numThreads == threads
             ) return
-            captureJob?.cancelAndJoin()
+            stopActiveCaptureLocked()
             activeKeywords = keywords
+            stopRequested = false
             _diagnostics.value = WakeCaptureDiagnostics(
                 isCapturing = true,
                 keywordsThreshold = threshold,
@@ -145,25 +167,59 @@ class SherpaWakeWordEngine @Inject constructor(
                 modelLoadCount = modelLoads
             )
             captureJob = scope.launch {
-                runCaptureLoop(threshold, threads, keywords)
+                runCaptureLoop(keyword, threshold, threads, keywords)
             }
         }
     }
 
     override suspend fun stop() {
         lifecycleMutex.withLock {
-            val job = captureJob
-            captureJob = null
-            if (job != null) {
-                job.cancelAndJoin()
-            }
-            _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
+            stopActiveCaptureLocked()
         }
+    }
+
+    private suspend fun stopActiveCaptureLocked() {
+        val job = captureJob
+        captureJob = null
+        stopRequested = true
+        requestStopActiveRecorder()
+        if (job != null) {
+            job.cancel()
+            val joined = withTimeoutOrNull(SHUTDOWN_JOIN_TIMEOUT_MS) {
+                job.join()
+                true
+            } ?: false
+            if (!joined) {
+                SafeLog.w(TAG, "Wake capture join timed out after ${SHUTDOWN_JOIN_TIMEOUT_MS}ms; forcing lease release")
+                activeLeaseId?.let { audioSessionManager.release(it) }
+                activeLeaseId = null
+            }
+        }
+        _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
     }
 
     // Service destruction cannot launch cleanup in a scope it immediately cancels.
     fun cancelCapture() {
+        stopRequested = true
+        requestStopActiveRecorder()
         captureJob?.cancel()
+        captureJob = null
+        activeLeaseId?.let { audioSessionManager.release(it) }
+        activeLeaseId = null
+        _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
+    }
+
+    fun drainPreRollPcm16(): ShortArray = preRollBuffer.snapshotAndClear()
+
+    private fun requestStopActiveRecorder() {
+        val rec = activeAudioRecord
+        if (rec != null) {
+            runCatching {
+                if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop()
+                }
+            }
+        }
     }
 
     fun createSpotter(
@@ -205,6 +261,8 @@ class SherpaWakeWordEngine @Inject constructor(
         val inputGain = SpeechInputGain()
         val found = mutableListOf<WakeDetectionEvent>()
         try {
+            // Prime chunked zipformer left context with 0.25s silence (live mic always has standby context)
+            stream.acceptWaveform(FloatArray(SAMPLE_RATE / 4), SAMPLE_RATE)
             val chunkSize = 1600 // 100 ms at 16 kHz
             var offset = 0
             while (offset < samples.size) {
@@ -249,15 +307,38 @@ class SherpaWakeWordEngine @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun runCaptureLoop(keywordsThreshold: Float, numThreads: Int, keywords: String) {
+    private suspend fun runCaptureLoop(
+        rawPhrase: String,
+        keywordsThreshold: Float,
+        numThreads: Int,
+        keywords: String
+    ) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var spotter: KeywordSpotter? = null
         var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
         var audioRecord: AudioRecord? = null
         var recordingCallback: AudioManager.AudioRecordingCallback? = null
         var captureWakeLock: PowerManager.WakeLock? = null
+        var leaseId: Long? = null
 
         try {
+            val lease = audioSessionManager.acquire(
+                role = AudioClientRole.WAKE_WORD,
+                ownerTag = "SherpaWakeWordEngine",
+                shutdownTimeoutMs = SHUTDOWN_JOIN_TIMEOUT_MS
+            ) { revokedId ->
+                if (activeLeaseId == revokedId) {
+                    stopRequested = true
+                    requestStopActiveRecorder()
+                    captureJob?.cancel()
+                }
+            }
+            leaseId = lease.sessionId
+            activeLeaseId = lease.sessionId
+            _diagnostics.value = _diagnostics.value.copy(audioSessionId = lease.sessionId)
+
+            if (stopRequested || !currentCoroutineContext().isActive) return
+
             captureWakeLock = context.getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Friday:WakeCapture")
                 .apply {
@@ -319,11 +400,18 @@ class SherpaWakeWordEngine @Inject constructor(
             check(audioRecord.state == AudioRecord.STATE_INITIALIZED) {
                 "AudioRecord failed to initialize (state=${audioRecord.state})"
             }
+            activeAudioRecord = audioRecord
 
+            val sessionIdForCallback = lease.sessionId
+            val clientAudioSessionId = audioRecord.audioSessionId
             recordingCallback = object : AudioManager.AudioRecordingCallback() {
                 override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                    if (stopRequested || !audioSessionManager.isLeaseActive(sessionIdForCallback)) {
+                        audioSessionManager.recordStaleCallbackDropped()
+                        return
+                    }
                     val mine = configs.firstOrNull {
-                        it.clientAudioSessionId == audioRecord.audioSessionId
+                        it.clientAudioSessionId == clientAudioSessionId
                     } ?: return
                     val silenced = mine.isClientSilenced
                     val devName = mine.audioDevice?.let {
@@ -348,36 +436,47 @@ class SherpaWakeWordEngine @Inject constructor(
 
             val pcmBuffer = ShortArray(CHUNK_SAMPLES)
             val decodeTimingsUs = ArrayDeque<Long>(TIMING_WINDOW)
-            val inputGain = SpeechInputGain()
-            val detectionLabel = if (keywords.contains("@Atomic")) "Atomic" else "Hey_Friday"
+            val inputGain = SpeechInputGain(
+                adaptiveNoiseFloor = true,
+                route = if (bluetoothInput) AudioInputRoute.BLUETOOTH_SCO else AudioInputRoute.VOICE_RECOGNITION
+            )
+            preRollBuffer.clear()
             var framesProcessed = 0L
+            var clippedTotal = 0L
             var lastDetectMs = 0L
 
-            while (currentCoroutineContext().isActive) {
+            while (currentCoroutineContext().isActive && !stopRequested) {
                 if (SystemClock.elapsedRealtime() >= renewWakeLockAt) {
                     captureWakeLock.acquire(10 * 60_000L)
                     renewWakeLockAt = SystemClock.elapsedRealtime() + 5 * 60_000L
                 }
                 val read = audioRecord.read(pcmBuffer, 0, pcmBuffer.size, AudioRecord.READ_BLOCKING)
                 if (read < 0) {
-                    SafeLog.w(TAG, "AudioRecord.read returned error=$read")
-                    _diagnostics.value = _diagnostics.value.copy(lastError = "AudioRecord.read=$read")
+                    if (read == AudioRecord.ERROR_DEAD_OBJECT) {
+                        audioSessionManager.recordDeadObjectRecovery()
+                        SafeLog.w(TAG, "AudioRecord ERROR_DEAD_OBJECT; stopping capture for clean recovery")
+                        _diagnostics.value = _diagnostics.value.copy(lastError = "AudioRecord.ERROR_DEAD_OBJECT")
+                    } else if (!stopRequested) {
+                        SafeLog.w(TAG, "AudioRecord.read returned error=$read")
+                        _diagnostics.value = _diagnostics.value.copy(lastError = "AudioRecord.read=$read")
+                    }
                     break
                 }
                 if (read == 0) continue
 
+                preRollBuffer.write(pcmBuffer, read)
                 val startNs = SystemClock.elapsedRealtimeNanos()
                 val floats = PcmAudioMath.pcm16ToFloat(pcmBuffer, read)
-                val rms = PcmAudioMath.computeRmsDbfs(pcmBuffer, read)
+                val metrics = inputGain.applyWithMetrics(floats)
+                clippedTotal += metrics.clippedSamples
 
-                inputGain.apply(floats)
                 stream.acceptWaveform(floats, SAMPLE_RATE)
                 while (spotter.isReady(stream)) {
                     spotter.decode(stream)
                     val res = spotter.getResult(stream)
                     if (res.keyword.isNotBlank()) {
                         val now = SystemClock.elapsedRealtime()
-                        if (res.keyword == detectionLabel && now - lastDetectMs > COOLDOWN_MS) {
+                        if (WakeKeywords.accepts(rawPhrase, res.keyword) && now - lastDetectMs > COOLDOWN_MS) {
                             lastDetectMs = now
                             SafeLog.i(TAG, "Wake detected: ${res.keyword}")
                             _detections.tryEmit(
@@ -401,7 +500,11 @@ class SherpaWakeWordEngine @Inject constructor(
                     val timingsSnapshot = decodeTimingsUs.toList()
                     _diagnostics.value = _diagnostics.value.copy(
                         framesProcessed = framesProcessed,
-                        rmsDbfs = rms,
+                        rmsDbfs = metrics.rmsDbfs,
+                        noiseFloorDbfs = metrics.noiseFloorDbfs,
+                        snrDb = metrics.snrDb,
+                        appliedGain = metrics.appliedGain,
+                        clippedSamples = clippedTotal,
                         decodeP50Us = PcmAudioMath.percentile(timingsSnapshot, 0.50),
                         decodeP95Us = PcmAudioMath.percentile(timingsSnapshot, 0.95)
                     )
@@ -416,6 +519,7 @@ class SherpaWakeWordEngine @Inject constructor(
                 lastError = t.message ?: t::class.simpleName
             )
         } finally {
+            activeAudioRecord = null
             recordingCallback?.let { cb ->
                 runCatching { audioRecord?.unregisterAudioRecordingCallback(cb) }
             }
@@ -428,6 +532,10 @@ class SherpaWakeWordEngine @Inject constructor(
             runCatching { stream?.release() }
             // Model stays warm for the next turn; the stream and microphone are per capture.
             runCatching { if (captureWakeLock?.isHeld == true) captureWakeLock.release() }
+            if (leaseId != null) {
+                if (activeLeaseId == leaseId) activeLeaseId = null
+                audioSessionManager.release(leaseId)
+            }
             _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
         }
     }
@@ -438,6 +546,7 @@ class SherpaWakeWordEngine @Inject constructor(
         private const val CHUNK_SAMPLES = 512 // 32 ms
         private const val COOLDOWN_MS = 1500L
         private const val TIMING_WINDOW = 200
+        private const val SHUTDOWN_JOIN_TIMEOUT_MS = 1_500L
         private const val ZH_EN_DIR = "sherpa/kws-zh-en"
     }
 }
