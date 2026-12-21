@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,7 +62,6 @@ import com.friday.assistant.ui.theme.FridayGreen
 import com.friday.assistant.ui.theme.FridayRed
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,6 +76,15 @@ fun MemoryScreen(
     var editingItem by remember { mutableStateOf<MemoryItem?>(null) }
     var deleteCandidate by remember { mutableStateOf<MemoryItem?>(null) }
     var showWipeDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.privateMode) {
+        if (state.privateMode) {
+            showEditor = false
+            editingItem = null
+            deleteCandidate = null
+            showWipeDialog = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -182,8 +193,24 @@ fun MemoryScreen(
                     )
                 }
 
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Allow suggested memories", modifier = Modifier.weight(1f))
+                    Switch(checked = state.memoryLearningEnabled,
+                        onCheckedChange = viewModel::setMemoryLearningEnabled,
+                        enabled = !state.privateMode)
+                }
+                Text("Keep new memories for", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Until deleted", 30 to "30 days", 90 to "90 days").forEach { (days, label) ->
+                        FilterChip(selected = state.memoryRetentionDays == days,
+                            onClick = { viewModel.setMemoryRetentionDays(days) },
+                            enabled = !state.privateMode, label = { Text(label) })
+                    }
+                }
+                Text("Existing expiry dates stay unchanged. Suggested memories expire after 7 days.",
+                    style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = viewModel::exportMemories) {
+                    OutlinedButton(onClick = viewModel::exportMemories, enabled = !state.privateMode) {
                         Text("Export JSON")
                     }
                     if (state.totalCount > 0) {
@@ -229,16 +256,15 @@ fun MemoryScreen(
             placeholder = { Text("Search facts, preferences, aliases, routines...") }
         )
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            FilterChip(
-                selected = state.selectedCategory == null,
-                onClick = { viewModel.selectCategory(null) },
-                label = { Text("All") }
-            )
-            MemoryCategory.entries.forEach { cat ->
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                FilterChip(
+                    selected = state.selectedCategory == null,
+                    onClick = { viewModel.selectCategory(null) },
+                    label = { Text("All") }
+                )
+            }
+            items(MemoryCategory.entries) { cat ->
                 FilterChip(
                     selected = state.selectedCategory == cat,
                     onClick = {
@@ -290,7 +316,7 @@ fun MemoryScreen(
         }
     }
 
-    if (showEditor) {
+    if (showEditor && !state.privateMode) {
         MemoryEditorDialog(
             initial = editingItem,
             onDismiss = { showEditor = false },
@@ -396,7 +422,7 @@ private fun MemoryItemCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val dateLabel = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+    val dateLabel = SimpleDateFormat("dd MMM HH:mm", LocalLocale.current.platformLocale)
         .format(Date(item.updatedAtMs))
 
     Card(
@@ -455,7 +481,11 @@ private fun MemoryItemCard(
                 style = MaterialTheme.typography.bodyLarge
             )
             Text(
-                text = "${item.source.label} • Updated $dateLabel" + if (item.pinned) " • Pinned" else "",
+                text = "${item.source.label} • Updated $dateLabel" +
+                    (item.sourceReference?.let { " • Source: $it" } ?: "") +
+                    (item.expiresAtMs?.let { " • Expires ${java.text.DateFormat.getDateInstance().format(Date(it))}" } ?: "") +
+                    (if (item.verificationStatus == "UNVERIFIED") " • Unverified" else "") +
+                    (if (item.pinned) " • Pinned" else ""),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

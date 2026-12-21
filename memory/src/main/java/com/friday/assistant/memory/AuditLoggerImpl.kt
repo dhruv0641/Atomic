@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.map
 
 class AuditLoggerImpl(
     private val auditLogDao: AuditLogDao,
+    private val persistenceGate: suspend (suspend () -> Unit) -> Unit = { it() },
     private val isPrivateMode: suspend () -> Boolean = { false }
 ) : AuditLogger {
 
@@ -16,9 +17,9 @@ class AuditLoggerImpl(
             rows.map { it.toDomain() }
         }
 
-    override suspend fun log(event: AuditEvent) {
-        if (isPrivateMode() && event.category.uppercase() in PRIVATE_SUPPRESSED_CATEGORIES) {
-            return
+    override suspend fun log(event: AuditEvent) = persistenceGate {
+        if (isPrivateMode()) {
+            return@persistenceGate
         }
         auditLogDao.insert(
             AuditLogEntity(
@@ -36,7 +37,4 @@ class AuditLoggerImpl(
         auditLogDao.deleteAll()
     }
 
-    companion object {
-        private val PRIVATE_SUPPRESSED_CATEGORIES = setOf("MEMORY", "VOICE", "CONVERSATION")
-    }
 }

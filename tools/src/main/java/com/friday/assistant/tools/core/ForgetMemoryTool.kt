@@ -27,11 +27,11 @@ class ForgetMemoryTool @Inject constructor(
 
     override val name: String = "forget_memory"
     override val description: String =
-        "Delete matching saved memories (or 'all' to wipe all memories). Requires explicit confirmation."
+        "Delete matching saved memories and their history copies, or forget yesterday using a date-bound preview. Use all to wipe saved memories. Requires explicit confirmation."
 
     override val jsonSchema: JsonObject = objectSchema(
         properties = mapOf(
-            "query" to stringProp("Topic, key, or 'all' to forget all saved memories")
+            "query" to stringProp("Topic, key, yesterday, or all to forget saved memories")
         ),
         required = listOf("query")
     )
@@ -49,6 +49,18 @@ class ForgetMemoryTool @Inject constructor(
                 failureMessage = "Specify what you want me to forget."
             )
 
+        if (query.equals("yesterday", true) || query.equals("what I told you yesterday", true)) {
+            val zone = java.time.ZoneId.systemDefault()
+            val today = java.time.LocalDate.now(zone)
+            val start = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = today.atStartOfDay(zone).toInstant().toEpochMilli()
+            return ToolPreparationResult(
+                readyToConfirmOrExecute = true,
+                resolvedArgs = buildJsonObject { put("query", "date:$start:$end") },
+                confirmationSummary = "Forget memories and history from ${today.minusDays(1)}",
+                readBackPrompt = "Delete stored memories and conversation history from yesterday? Confirm to continue."
+            )
+        }
         val all = memoryStore.listAllMemories()
         if (all.isEmpty()) {
             return ToolPreparationResult(
@@ -109,7 +121,7 @@ class ForgetMemoryTool @Inject constructor(
                     put("deletedCount", count)
                 }.toString(),
                 spokenSummary = if (count > 0) {
-                    "Forgot $count saved memory item(s)."
+                    "Removed matching memories and conversation history."
                 } else {
                     "No matching memories found."
                 }

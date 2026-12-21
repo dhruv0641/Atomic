@@ -17,6 +17,12 @@ interface ConversationHistoryDao {
     @Insert
     suspend fun insert(entity: ConversationHistoryEntity): Long
 
+    @Query("DELETE FROM conversation_history WHERE instr(lower(text), lower(:text)) > 0 AND :text != ''")
+    suspend fun deleteMatching(text: String): Int
+
+    @Query("DELETE FROM conversation_history WHERE createdAtMs >= :start AND createdAtMs < :end")
+    suspend fun deleteBetween(start: Long, end: Long): Int
+
     @Query("DELETE FROM conversation_history")
     suspend fun deleteAll()
 }

@@ -9,6 +9,12 @@ import com.friday.assistant.core.audit.AuditLogger
 import com.friday.assistant.core.logging.SafeLog
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.core.safety.ScreenControlPolicy
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -20,6 +26,19 @@ class SettingsRepository(
     private val auditLogger: AuditLogger? = null,
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
+
+    private val privacyMutex = Mutex()
+    private class WriteLease(val repository: SettingsRepository) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<WriteLease>
+    }
+
+    /** Serializes mode transitions with persistence; nested audit writes share the lease. */
+    suspend fun <T> withPrivacyWrite(block: suspend (FridaySettings) -> T): T {
+        if (currentCoroutineContext()[WriteLease]?.repository === this) return block(settings.first())
+        return privacyMutex.withLock {
+            withContext(WriteLease(this)) { block(settings.first()) }
+        }
+    }
 
     val settings: Flow<FridaySettings> = dataStore.data.map { prefs ->
         val raw = prefs[SETTINGS_JSON_KEY] ?: return@map FridaySettings()
@@ -34,11 +53,14 @@ class SettingsRepository(
         }
     }
 
-    suspend fun update(transform: (FridaySettings) -> FridaySettings) {
-        val current = settings.first()
+    suspend fun update(transform: (FridaySettings) -> FridaySettings): Unit = withPrivacyWrite { current ->
         val updated = transform(current).let {
             it.copy(
-                screenControlAllowlist = ScreenControlPolicy.sanitizeAllowlist(it.screenControlAllowlist)
+                screenControlAllowlist = ScreenControlPolicy.sanitizeAllowlist(it.screenControlAllowlist),
+                automationResumeAfterMs = if ((current.privateMode && !it.privateMode) ||
+                    (current.automationsSuspended && !it.automationsSuspended))
+                    maxOf(System.currentTimeMillis(), current.automationResumeAfterMs)
+                else maxOf(current.automationResumeAfterMs, it.automationResumeAfterMs)
             )
         }
         dataStore.edit { prefs ->

@@ -18,18 +18,25 @@ import com.friday.assistant.providers.ProviderConnectionTester
 import com.friday.assistant.providers.ProviderTestResult
 import com.friday.assistant.settings.BackupExporter
 import com.friday.assistant.settings.BatteryMode
+import com.friday.assistant.wake.WakeKeywords
 import com.friday.assistant.settings.ConfirmationRules
 import com.friday.assistant.settings.FridaySettings
+import com.friday.assistant.settings.HumourLevel
 import com.friday.assistant.settings.LanguageOption
 import com.friday.assistant.settings.ProviderConfig
 import com.friday.assistant.settings.ProviderRepository
 import com.friday.assistant.settings.ProviderType
 import com.friday.assistant.settings.ProviderView
+import com.friday.assistant.settings.ResponseLength
 import com.friday.assistant.settings.SettingsRepository
+import com.friday.assistant.settings.SpeakingStyle
 import com.friday.assistant.settings.ThemeMode
 import com.friday.assistant.system.FridayAssistantService
 import com.friday.assistant.system.OxygenOsGuideHelper
 import com.friday.assistant.system.SystemIntegrationSnapshot
+import com.friday.assistant.voice.LanguageAsrCapabilityReport
+import com.friday.assistant.voice.MultilingualAsrRouter
+import com.friday.assistant.voice.TtsSpeechEngine
 import com.friday.assistant.wake.SherpaWakeWordEngine
 import com.friday.assistant.wake.WakeCaptureDiagnostics
 import com.friday.assistant.wake.WakeRuntimeRegistry
@@ -71,7 +78,9 @@ data class SettingsUiState(
     val exportedBackupJson: String? = null,
     val systemIntegration: SystemIntegrationSnapshot = SystemIntegrationSnapshot(),
     val latencySummaries: List<LatencySummary> = emptyList(),
-    val lastCrashReport: CrashReport? = null
+    val lastCrashReport: CrashReport? = null,
+    val availableVoices: List<String> = emptyList(),
+    val asrLanguageReports: List<LanguageAsrCapabilityReport> = emptyList()
 )
 
 private data class SettingsAuxState(
@@ -82,6 +91,13 @@ private data class SettingsAuxState(
     val banner: String?,
     val backupJson: String?,
     val systemIntegration: SystemIntegrationSnapshot
+)
+
+private data class DiagnosticsBundle(
+    val summaries: List<LatencySummary>,
+    val crash: CrashReport?,
+    val voices: List<String>,
+    val asrReports: List<LanguageAsrCapabilityReport>
 )
 
 @HiltViewModel
@@ -95,7 +111,9 @@ class SettingsViewModel @Inject constructor(
     private val wakeWordEngine: SherpaWakeWordEngine,
     private val memoryStore: MemoryStore,
     private val latencyTracker: LatencyTracker,
-    private val crashReportStore: CrashReportStore
+    private val crashReportStore: CrashReportStore,
+    private val ttsSpeechEngine: TtsSpeechEngine,
+    private val multilingualAsrRouter: MultilingualAsrRouter
 ) : ViewModel() {
 
     private val installedAppsFlow = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
@@ -106,6 +124,8 @@ class SettingsViewModel @Inject constructor(
     private val exportedBackupJsonFlow = MutableStateFlow<String?>(null)
     private val systemIntegrationFlow = MutableStateFlow(OxygenOsGuideHelper.inspect(context))
     private val latencySummariesFlow = MutableStateFlow(latencyTracker.allSummaries())
+    private val availableVoicesFlow = MutableStateFlow<List<String>>(emptyList())
+    private val asrLanguageReportsFlow = MutableStateFlow<List<LanguageAsrCapabilityReport>>(emptyList())
 
     val wakeRuntimeState: StateFlow<WakeRuntimeSnapshot> = wakeRuntimeRegistry.state
     val wakeDiagnostics: StateFlow<WakeCaptureDiagnostics> = wakeWordEngine.diagnostics
@@ -133,8 +153,12 @@ class SettingsViewModel @Inject constructor(
 
     private val diagnosticsFlow = combine(
         latencySummariesFlow,
-        crashReportStore.lastCrash
-    ) { summaries, crash -> summaries to crash }
+        crashReportStore.lastCrash,
+        availableVoicesFlow,
+        asrLanguageReportsFlow
+    ) { summaries, crash, voices, asrReports ->
+        DiagnosticsBundle(summaries, crash, voices, asrReports)
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settings,
@@ -152,8 +176,10 @@ class SettingsViewModel @Inject constructor(
             statusBanner = aux.banner,
             exportedBackupJson = aux.backupJson,
             systemIntegration = aux.systemIntegration,
-            latencySummaries = diagnostics.first,
-            lastCrashReport = diagnostics.second
+            latencySummaries = diagnostics.summaries,
+            lastCrashReport = diagnostics.crash,
+            availableVoices = diagnostics.voices,
+            asrLanguageReports = diagnostics.asrReports
         )
     }.stateIn(
         scope = viewModelScope,
@@ -165,6 +191,24 @@ class SettingsViewModel @Inject constructor(
         loadInstalledApps()
         refreshSystemIntegration()
         refreshDiagnostics()
+        refreshVoiceAndAsrCapabilities()
+    }
+
+    fun refreshVoiceAndAsrCapabilities() {
+        viewModelScope.launch {
+            val currentSettings = settingsRepository.settings.first()
+            val providers = providerRepository.providers.first()
+            val hasStreamingAudioProvider = providers.any {
+                it.config.enabled && it.hasApiKey &&
+                    (it.config.type == ProviderType.GEMINI_LIVE || it.config.type == ProviderType.OPENAI_REALTIME)
+            }
+            availableVoicesFlow.value = runCatching {
+                ttsSpeechEngine.availableVoices(currentSettings.language.bcp47)
+            }.getOrDefault(emptyList())
+            asrLanguageReportsFlow.value = runCatching {
+                multilingualAsrRouter.evaluateAllLanguages(hasStreamingAudioProvider)
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun refreshSystemIntegration() {
@@ -344,6 +388,63 @@ class SettingsViewModel @Inject constructor(
     fun setLanguage(language: LanguageOption) {
         viewModelScope.launch {
             settingsRepository.update { it.copy(language = language) }
+            refreshVoiceAndAsrCapabilities()
+        }
+    }
+
+    fun setVoiceName(voiceName: String) {
+        viewModelScope.launch {
+            settingsRepository.update {
+                it.copy(voiceName = voiceName.trim().ifBlank { "Default" })
+            }
+        }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(speechRate = rate.coerceIn(0.6f, 1.8f)) }
+        }
+    }
+
+    fun setVoicePitch(pitch: Float) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(voicePitch = pitch.coerceIn(0.65f, 1.5f)) }
+        }
+    }
+
+    fun setPauseDurationMs(pauseMs: Long) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(pauseDurationMs = pauseMs.coerceIn(0L, 600L)) }
+        }
+    }
+
+    fun setSpeakingStyle(style: SpeakingStyle) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(speakingStyle = style) }
+        }
+    }
+
+    fun setResponseLength(length: ResponseLength) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(responseLength = length) }
+        }
+    }
+
+    fun setHumourLevel(level: HumourLevel) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(humourLevel = level) }
+        }
+    }
+
+    fun setConversationWindowMs(windowMs: Long) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(conversationWindowMs = windowMs.coerceIn(5_000L, 35_000L)) }
+        }
+    }
+
+    fun setPersistentConversationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(persistentConversationEnabled = enabled) }
         }
     }
 
@@ -387,6 +488,10 @@ class SettingsViewModel @Inject constructor(
 
     fun updateWakeSettings(phrase: String, sensitivity: Float) {
         viewModelScope.launch {
+            if (!WakeKeywords.supports(phrase.ifBlank { "Hey Friday" })) {
+                statusBannerFlow.value = "Supported wake phrases: Atomic, Hey Atomic, Friday, Hey Friday."
+                return@launch
+            }
             settingsRepository.update {
                 it.copy(
                     wakePhrase = phrase.trim().ifBlank { "Hey Friday" },
@@ -437,6 +542,31 @@ class SettingsViewModel @Inject constructor(
     fun removeAllowedApp(packageName: String) {
         viewModelScope.launch {
             settingsRepository.removeAllowedApp(packageName)
+        }
+    }
+
+    fun allowAllNonSensitiveApps() {
+        viewModelScope.launch {
+            val apps = installedAppsFlow.value
+            val safePackages = apps.filterNot { it.isHardBlocked }.map { it.packageName }.toSet()
+            val blockedCount = apps.count { it.isHardBlocked }
+            settingsRepository.update { current ->
+                current.copy(
+                    screenControlAllowlist = ScreenControlPolicy.sanitizeAllowlist(
+                        current.screenControlAllowlist + safePackages
+                    )
+                )
+            }
+            val finalCount = settingsRepository.settings.first().screenControlAllowlist.size
+            statusBannerFlow.value =
+                "Allowlisted $finalCount safe apps ($blockedCount sensitive/system apps remain hard-blocked)."
+        }
+    }
+
+    fun clearAllowedApps() {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(screenControlAllowlist = emptySet()) }
+            statusBannerFlow.value = "Screen Control allowlist cleared (deny-by-default)."
         }
     }
 

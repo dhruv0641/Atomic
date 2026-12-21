@@ -48,6 +48,7 @@ class SendSmsTool @Inject constructor(
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.SEND_SMS
     )
+    override val allowsDegradedPermissionExecution: Boolean = true
     override val timeoutMs: Long = 10_000L
 
     override suspend fun prepare(args: JsonObject): ToolPreparationResult {
@@ -154,9 +155,11 @@ class SendSmsTool @Inject constructor(
                     outputJson = buildJsonObject {
                         put("success", true)
                         put("recipient", label)
+                        put("phoneNumber", number)
                         put("sentDirectly", true)
+                        put("dispatchedToCarrier", true)
                     }.toString(),
-                    spokenSummary = "SMS sent to $label."
+                    spokenSummary = "SMS handed off to carrier for $label."
                 )
             } catch (t: Throwable) {
                 SafeLog.e(TAG, "Direct SMS failed", t)
@@ -168,31 +171,33 @@ class SendSmsTool @Inject constructor(
     }
 
     private fun openSmsDraftFallback(number: String, label: String, message: String): ToolExecutionResult {
-        return try {
-            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
-                putExtra("sms_body", message)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
+            putExtra("sms_body", message)
+        }
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = "SMS draft for $label",
+            packageName = null,
+            intent = intent,
+            notificationId = 4214
+        )
+        return if (outcome.succeeded) {
             ToolExecutionResult(
                 success = true,
                 outputJson = buildJsonObject {
                     put("success", true)
+                    put("status", outcome.status.name)
                     put("recipient", label)
+                    put("phoneNumber", number)
                     put("sentDirectly", false)
+                    put("dispatchedToCarrier", false)
+                    put("openedDraft", true)
                     put("note", "SEND_SMS permission not granted; opened SMS draft")
                 }.toString(),
                 spokenSummary = "SMS permission is not granted, so I opened a draft message for $label."
             )
-        } catch (t: Throwable) {
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "SMS draft error")
-                }.toString(),
-                spokenSummary = "Could not send or draft SMS to $label."
-            )
+        } else {
+            outcome.toToolResult(mapOf("recipient" to label, "phoneNumber" to number))
         }
     }
 

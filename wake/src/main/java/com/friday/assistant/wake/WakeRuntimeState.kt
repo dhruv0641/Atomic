@@ -17,7 +17,9 @@ data class WakeRuntimeSnapshot(
     val statusMessage: String = "Wake listener inactive",
     val lastWakeKeyword: String? = null,
     val lastWakeAtMs: Long? = null,
-    val numThreads: Int = 1
+    val numThreads: Int = 1,
+    val requiresUserResume: Boolean = false,
+    val resumeGuidance: String? = null
 )
 
 @Singleton

@@ -11,6 +11,7 @@ import com.friday.assistant.core.safety.ActionCategory
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.tools.FridayTool
 import com.friday.assistant.tools.ToolExecutionResult
+import com.friday.assistant.tools.ToolPreparationResult
 import com.friday.assistant.tools.ToolVerificationResult
 import com.friday.assistant.tools.int
 import com.friday.assistant.tools.intProp
@@ -38,10 +39,13 @@ class CalendarTool @Inject constructor(
 ) : FridayTool {
 
     override val name: String = "manage_calendar"
-    override val description: String = "List upcoming calendar events or create a new calendar event."
+    override val description: String = "List upcoming calendar events, check scheduling conflicts, or create a new calendar event."
     override val jsonSchema: JsonObject = objectSchema(
         properties = mapOf(
-            "action" to stringProp("Operation: list_upcoming or create_event", listOf("list_upcoming", "create_event")),
+            "action" to stringProp(
+                "Operation: list_upcoming, check_conflicts, or create_event",
+                listOf("list_upcoming", "check_conflicts", "create_event")
+            ),
             "hours_ahead" to intProp("Hours ahead to search for upcoming events (default 24)"),
             "title" to stringProp("Event title when creating an event"),
             "start_epoch_ms" to intProp("Start timestamp in epoch milliseconds (optional; defaults to +1 hour)"),
@@ -52,21 +56,101 @@ class CalendarTool @Inject constructor(
     override val riskLevel: RiskLevel = RiskLevel.READ
     override val actionCategory: ActionCategory = ActionCategory.READ_INFO
     override val requiredPermissions: List<String> = listOf(Manifest.permission.READ_CALENDAR)
+    override val allowsDegradedPermissionExecution: Boolean = true
     override val timeoutMs: Long = 5_000L
+
+    private data class CalendarEventItem(
+        val title: String,
+        val beginMs: Long,
+        val endMs: Long,
+        val location: String
+    )
+
+    override suspend fun prepare(args: JsonObject): ToolPreparationResult {
+        val action = (args.str("action") ?: "list_upcoming").lowercase()
+        if (action == "create_event") {
+            val title = args.str("title") ?: "Friday Event"
+            val startMs = args.long("start_epoch_ms") ?: (System.currentTimeMillis() + 3_600_000L)
+            val durationMin = (args.int("duration_minutes") ?: 60).coerceIn(5, 1440)
+            val endMs = startMs + durationMin * 60_000L
+            val conflicts = queryWindowEvents(startMs, endMs).getOrNull().orEmpty()
+            if (conflicts.isNotEmpty()) {
+                val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+                val names = conflicts.take(2).joinToString(" and ") { "${it.title} (${fmt.format(Date(it.beginMs))})" }
+                return ToolPreparationResult(
+                    readyToConfirmOrExecute = true,
+                    resolvedArgs = args,
+                    confirmationSummary = "Create event '$title' despite conflict with $names",
+                    readBackPrompt = "You already have $names at that time. Should I still create $title? Say yes or tap Confirm.",
+                    forceConfirmation = true
+                )
+            }
+        }
+        return ToolPreparationResult(readyToConfirmOrExecute = true, resolvedArgs = args)
+    }
 
     override suspend fun execute(args: JsonObject): ToolExecutionResult = withContext(Dispatchers.IO) {
         val action = (args.str("action") ?: "list_upcoming").lowercase()
         when (action) {
             "list_upcoming" -> listUpcoming(args.int("hours_ahead") ?: 24)
+            "check_conflicts" -> checkConflicts(args)
             "create_event" -> createEvent(args)
             else -> ToolExecutionResult(false, """{"success":false,"error":"Unknown calendar action"}""", "Unknown calendar action.")
         }
     }
 
+    private fun checkConflicts(args: JsonObject): ToolExecutionResult {
+        if (!hasReadPermission()) {
+            return ToolExecutionResult(
+                success = false,
+                outputJson = """{"success":false,"error":"READ_CALENDAR permission not granted"}""",
+                spokenSummary = "Calendar permission is not granted. Enable Calendar access in Permissions to check conflicts."
+            )
+        }
+        val startMs = args.long("start_epoch_ms") ?: (System.currentTimeMillis() + 3_600_000L)
+        val durationMin = (args.int("duration_minutes") ?: 60).coerceIn(5, 1440)
+        val endMs = startMs + durationMin * 60_000L
+        val fmt = SimpleDateFormat("EEE h:mm a", Locale.getDefault())
+
+        return queryWindowEvents(startMs, endMs).fold(
+            onSuccess = { events ->
+                val conflictsJson = events.map { ev ->
+                    buildJsonObject {
+                        put("title", ev.title)
+                        put("beginEpochMs", ev.beginMs)
+                        put("endEpochMs", ev.endMs)
+                        if (ev.location.isNotBlank()) put("location", ev.location)
+                    }
+                }
+                val summary = if (events.isEmpty()) {
+                    "You are free between ${fmt.format(Date(startMs))} and ${fmt.format(Date(endMs))}."
+                } else {
+                    val desc = events.take(3).joinToString("; ") { "${it.title} at ${fmt.format(Date(it.beginMs))}" }
+                    "Found ${events.size} conflict${if (events.size == 1) "" else "s"}: $desc."
+                }
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("hasConflict", events.isNotEmpty())
+                        put("conflictCount", events.size)
+                        put("conflicts", JsonArray(conflictsJson))
+                    }.toString(),
+                    spokenSummary = summary
+                )
+            },
+            onFailure = { err ->
+                ToolExecutionResult(
+                    success = false,
+                    outputJson = """{"success":false,"error":"${err.message ?: "Calendar conflict check failed"}"}""",
+                    spokenSummary = "Could not check calendar availability."
+                )
+            }
+        )
+    }
+
     private fun listUpcoming(hoursAhead: Int): ToolExecutionResult {
-        val hasRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!hasRead) {
+        if (!hasReadPermission()) {
             return ToolExecutionResult(
                 success = false,
                 outputJson = """{"success":false,"error":"READ_CALENDAR permission not granted"}""",
@@ -76,13 +160,49 @@ class CalendarTool @Inject constructor(
 
         val now = System.currentTimeMillis()
         val end = now + hoursAhead.coerceIn(1, 720) * 3_600_000L
-        val events = mutableListOf<JsonObject>()
-        val summaries = mutableListOf<String>()
         val fmt = SimpleDateFormat("EEE h:mm a", Locale.getDefault())
 
+        return queryWindowEvents(now, end).fold(
+            onSuccess = { items ->
+                val events = items.map { ev ->
+                    buildJsonObject {
+                        put("title", ev.title)
+                        put("beginEpochMs", ev.beginMs)
+                        put("endEpochMs", ev.endMs)
+                        if (ev.location.isNotBlank()) put("location", ev.location)
+                    }
+                }
+                val summaries = items.map { "${it.title} at ${fmt.format(Date(it.beginMs))}" }
+                val spoken = if (summaries.isEmpty()) {
+                    "You have no upcoming events in the next $hoursAhead hours."
+                } else {
+                    "Upcoming events: ${summaries.take(3).joinToString("; ")}."
+                }
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("count", events.size)
+                        put("events", JsonArray(events))
+                    }.toString(),
+                    spokenSummary = spoken
+                )
+            },
+            onFailure = { err ->
+                ToolExecutionResult(
+                    success = false,
+                    outputJson = """{"success":false,"error":"${err.message ?: "Calendar query failed"}"}""",
+                    spokenSummary = "Could not read your calendar."
+                )
+            }
+        )
+    }
+
+    private fun queryWindowEvents(startMs: Long, endMs: Long): Result<List<CalendarEventItem>> {
+        if (!hasReadPermission()) return Result.success(emptyList())
         val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
-            .appendPath(now.toString())
-            .appendPath(end.toString())
+            .appendPath(startMs.toString())
+            .appendPath(endMs.toString())
             .build()
         val projection = arrayOf(
             CalendarContract.Instances.TITLE,
@@ -90,8 +210,8 @@ class CalendarTool @Inject constructor(
             CalendarContract.Instances.END,
             CalendarContract.Instances.EVENT_LOCATION
         )
-
-        runCatching {
+        return runCatching {
+            val items = mutableListOf<CalendarEventItem>()
             context.contentResolver.query(
                 uri,
                 projection,
@@ -103,43 +223,16 @@ class CalendarTool @Inject constructor(
                 val beginIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN)
                 val endIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.END)
                 val locIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.EVENT_LOCATION)
-                while (cursor.moveToNext() && events.size < 10) {
+                while (cursor.moveToNext() && items.size < 15) {
                     val title = cursor.getString(titleIdx)?.trim().orEmpty().ifBlank { "Untitled event" }
-                    val beginMs = cursor.getLong(beginIdx)
-                    val endMs = cursor.getLong(endIdx)
+                    val begin = cursor.getLong(beginIdx)
+                    val end = cursor.getLong(endIdx)
                     val loc = cursor.getString(locIdx)?.trim().orEmpty()
-                    val timeStr = fmt.format(Date(beginMs))
-                    summaries += "$title at $timeStr"
-                    events += buildJsonObject {
-                        put("title", title)
-                        put("beginEpochMs", beginMs)
-                        put("endEpochMs", endMs)
-                        if (loc.isNotBlank()) put("location", loc)
-                    }
+                    items += CalendarEventItem(title, begin, end, loc)
                 }
             }
-        }.onFailure { err ->
-            return ToolExecutionResult(
-                success = false,
-                outputJson = """{"success":false,"error":"${err.message ?: "Calendar query failed"}"}""",
-                spokenSummary = "Could not read your calendar."
-            )
+            items
         }
-
-        val spoken = if (summaries.isEmpty()) {
-            "You have no upcoming events in the next $hoursAhead hours."
-        } else {
-            "Upcoming events: ${summaries.take(3).joinToString("; ")}."
-        }
-        return ToolExecutionResult(
-            success = true,
-            outputJson = buildJsonObject {
-                put("success", true)
-                put("count", events.size)
-                put("events", JsonArray(events))
-            }.toString(),
-            spokenSummary = spoken
-        )
     }
 
     private fun createEvent(args: JsonObject): ToolExecutionResult {
@@ -150,8 +243,8 @@ class CalendarTool @Inject constructor(
 
         val hasWrite = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) ==
             PackageManager.PERMISSION_GRANTED
-        val hasRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
-            PackageManager.PERMISSION_GRANTED
+        val hasRead = hasReadPermission()
+        val conflicts = if (hasRead) queryWindowEvents(startMs, endMs).getOrNull().orEmpty() else emptyList()
 
         if (hasWrite && hasRead) {
             val calendarId = findPrimaryCalendarId()
@@ -167,14 +260,18 @@ class CalendarTool @Inject constructor(
                     context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
                 }.getOrNull()
                 if (inserted != null) {
+                    val conflictNote = if (conflicts.isNotEmpty()) {
+                        " Note: overlaps with ${conflicts.first().title}."
+                    } else ""
                     return ToolExecutionResult(
                         success = true,
                         outputJson = buildJsonObject {
                             put("success", true)
                             put("eventUri", inserted.toString())
                             put("title", title)
+                            put("conflictCount", conflicts.size)
                         }.toString(),
-                        spokenSummary = "Added calendar event: $title."
+                        spokenSummary = "Added calendar event: $title.$conflictNote"
                     )
                 }
             }
@@ -188,16 +285,28 @@ class CalendarTool @Inject constructor(
                 putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("openedDraft", true)
-                    put("title", title)
-                }.toString(),
-                spokenSummary = "Opened calendar draft for $title."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = "calendar draft for $title",
+                packageName = null,
+                intent = intent,
+                notificationId = 4209
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("openedDraft", true)
+                        put("title", title)
+                        put("conflictCount", conflicts.size)
+                    }.toString(),
+                    spokenSummary = "Opened calendar draft for $title."
+                )
+            } else {
+                outcome.toToolResult(mapOf("title" to title))
+            }
         }.getOrElse { t ->
             ToolExecutionResult(
                 success = false,
@@ -206,6 +315,10 @@ class CalendarTool @Inject constructor(
             )
         }
     }
+
+    private fun hasReadPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
 
     private fun findPrimaryCalendarId(): Long? {
         val projection = arrayOf(

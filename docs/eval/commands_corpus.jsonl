@@ -1,0 +1,25 @@
+{"text":"open chrome and search for Python tutorials","lang":"en","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"Python tutorials"},"confirm":false,"split":"dev","generated":true}
+{"text":"search Python tutorials in chrome","lang":"en","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"Python tutorials"},"confirm":false,"split":"dev","generated":true}
+{"text":"chrome search weather today","lang":"en","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"weather today"},"confirm":false,"split":"test","generated":true}
+{"text":"google cybersecurity courses","lang":"en","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"cybersecurity courses"},"confirm":false,"split":"test","generated":true}
+{"text":"open chrome, search Melbourne universities","lang":"en","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"Melbourne universities"},"confirm":false,"split":"dev","generated":true}
+{"text":"automated turn on the flashlight","lang":"en","intent":"set_torch","args":{"action":"on"},"confirm":false,"split":"dev","generated":true}
+{"text":"atomic turn off torch","lang":"en","intent":"set_torch","args":{"action":"off"},"confirm":false,"split":"test","generated":true}
+{"text":"set media volume to 60%","lang":"en","intent":"control_volume","args":{"action":"set","percent":60},"confirm":false,"split":"test","generated":true}
+{"text":"set an alarm for 7:00 am","lang":"en","intent":"manage_alarm_timer","args":{"kind":"alarm","hour":7,"minute":0},"confirm":false,"split":"dev","generated":true}
+{"text":"call Alice","lang":"en","intent":"place_call","args":{"contact_query":"Alice"},"confirm":true,"split":"test","generated":true}
+{"text":"send sms to Alice saying I will be late","lang":"en","intent":"send_sms","args":{"recipient_query":"Alice","message":"I will be late"},"confirm":true,"split":"dev","generated":true}
+{"text":"send whatsapp to Alice saying on my way","lang":"en","intent":"social_message","args":{"platform":"whatsapp","recipient_query":"Alice","message":"on my way"},"confirm":true,"split":"test","generated":true}
+{"text":"read the screen","lang":"en","intent":"screen_control","args":{"action":"read_screen"},"confirm":false,"split":"dev","generated":true}
+{"text":"look at my screen","lang":"en","intent":"screen_control","args":{"action":"look_at_screen"},"confirm":false,"split":"test","generated":true}
+{"text":"what does this chart show","lang":"en","intent":"screen_control","args":{"action":"look_at_screen"},"confirm":false,"split":"dev","generated":true}
+{"text":"scroll down","lang":"en","intent":"screen_control","args":{"action":"scroll_forward"},"confirm":false,"split":"test","generated":true}
+{"text":"go back","lang":"en","intent":"screen_control","args":{"action":"back"},"confirm":false,"split":"test","generated":true}
+{"text":"Atomic, Chrome kholo aur Python tutorials search karo","lang":"hinglish","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"Python tutorials"},"confirm":false,"split":"dev","generated":true}
+{"text":"Atomic, WhatsApp kholo","lang":"hinglish","intent":"open_app","args":{"app_name":"WhatsApp"},"confirm":false,"split":"test","generated":true}
+{"text":"flashlight band karo","lang":"hinglish","intent":"set_torch","args":{"action":"off"},"confirm":false,"split":"dev","generated":true}
+{"text":"torch jala do","lang":"hinglish","intent":"set_torch","args":{"action":"on"},"confirm":false,"split":"test","generated":true}
+{"text":"mara phone ni battery ketli chhe","lang":"gujlish","intent":"plugin_device_status","args":{},"confirm":false,"split":"dev","generated":true}
+{"text":"chrome me weather search karo","lang":"hinglish","intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"weather"},"confirm":false,"split":"test","generated":true}
+{"text":"Explain how quantum computing works","lang":"en","intent":"none","args":{},"confirm":false,"split":"test","generated":true}
+{"text":"Summarize my day","lang":"en","intent":"none","args":{},"confirm":false,"split":"dev","generated":true}

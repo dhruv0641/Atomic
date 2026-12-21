@@ -103,7 +103,7 @@ class LiveAsrSessionPolicyTest {
             )
         )
 
-        assertTrue(
+        assertFalse(
             AsrAttemptPolicy.shouldRetryWithSystemRecognizer(
                 usedOnDevice = true,
                 cancelled = false,
@@ -114,6 +114,20 @@ class LiveAsrSessionPolicyTest {
                     readyReached = true,
                     elapsedSinceStartMs = 900L,
                     elapsedSinceReadyMs = 250L
+                )
+            )
+        )
+
+        assertFalse(
+            AsrAttemptPolicy.shouldRetryWithSystemRecognizer(
+                usedOnDevice = true,
+                cancelled = false,
+                finishRequested = true,
+                attempt = AsrAttemptResult(
+                    outcome = baseErrOutcome,
+                    errorCode = SpeechRecognizer.ERROR_NO_MATCH,
+                    readyReached = false,
+                    elapsedSinceStartMs = 400L
                 )
             )
         )
@@ -159,6 +173,22 @@ class LiveAsrSessionPolicyTest {
                     sawSpeechStart = false,
                     elapsedSinceStartMs = 4500L,
                     elapsedSinceReadyMs = 3800L
+                )
+            )
+        )
+
+        assertFalse(
+            AsrAttemptPolicy.shouldRetryWithSystemRecognizer(
+                usedOnDevice = true,
+                cancelled = false,
+                finishRequested = true,
+                attempt = AsrAttemptResult(
+                    outcome = baseErrOutcome,
+                    errorCode = SpeechRecognizer.ERROR_NO_MATCH,
+                    readyReached = true,
+                    sawSpeechStart = true,
+                    elapsedSinceStartMs = 560L,
+                    elapsedSinceReadyMs = 420L
                 )
             )
         )

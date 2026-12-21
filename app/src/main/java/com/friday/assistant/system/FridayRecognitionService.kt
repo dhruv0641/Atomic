@@ -25,7 +25,17 @@ class FridayRecognitionService : RecognitionService() {
 
     override fun onStartListening(recognizerIntent: Intent, listener: Callback) {
         mainHandler.post {
-            val recognizer = createDelegateRecognizer()
+            val recognizer = try {
+                createDelegateRecognizer()
+            } catch (se: SecurityException) {
+                SafeLog.w(TAG, "Permission missing for delegate RecognitionService: ${se.message}")
+                runCatching { listener.error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) }
+                return@post
+            } catch (t: Throwable) {
+                SafeLog.w(TAG, "Delegate RecognitionService init failed: ${t.message}")
+                runCatching { listener.error(SpeechRecognizer.ERROR_CLIENT) }
+                return@post
+            }
             if (recognizer == null) {
                 SafeLog.w(TAG, "No external RecognitionService found on device")
                 runCatching { listener.error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) }
@@ -81,7 +91,14 @@ class FridayRecognitionService : RecognitionService() {
                 }
             })
 
-            recognizer.startListening(recognizerIntent)
+            try {
+                recognizer.startListening(recognizerIntent)
+            } catch (se: SecurityException) {
+                SafeLog.w(TAG, "Start listening denied: ${se.message}")
+                recognizers.remove(listener)
+                runCatching { listener.error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) }
+                runCatching { recognizer.destroy() }
+            }
         }
     }
 
@@ -108,7 +125,13 @@ class FridayRecognitionService : RecognitionService() {
                 supportCallback.onError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
                 return@post
             }
-            val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            val recognizer = try {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            } catch (t: Throwable) {
+                SafeLog.w(TAG, "On-device support check failed: ${t.message}")
+                runCatching { supportCallback.onError(SpeechRecognizer.ERROR_CLIENT) }
+                return@post
+            }
             recognizer.checkRecognitionSupport(
                 recognizerIntent,
                 mainExecutor,

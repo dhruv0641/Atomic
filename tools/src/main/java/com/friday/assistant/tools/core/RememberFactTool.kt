@@ -25,7 +25,7 @@ class RememberFactTool @Inject constructor(
 
     override val name: String = "remember_fact"
     override val description: String =
-        "Save a personal fact, preference, contact nickname/alias, or routine to Friday's encrypted long-term memory. Blocked when Private Mode is enabled."
+        "Save or correct memory only when the user explicitly asks to remember or update it. Reuse the existing key for corrections. Never infer a permanent fact from model output. Blocked in Private Mode."
 
     override val jsonSchema: JsonObject = objectSchema(
         properties = mapOf(
@@ -33,7 +33,7 @@ class RememberFactTool @Inject constructor(
             "key" to stringProp("Short identifier key, e.g. 'coffee_order' or 'nickname_mom'"),
             "category" to stringProp(
                 "Memory category",
-                enumValues = listOf("preference", "contact_alias", "routine", "fact", "note")
+                enumValues = MemoryCategory.entries.map { it.name.lowercase(java.util.Locale.ROOT) }
             ),
             "pinned" to boolProp("Whether to pin this memory so it stays prioritized in context")
         ),
@@ -53,18 +53,14 @@ class RememberFactTool @Inject constructor(
                 spokenSummary = "Tell me what you want me to remember."
             )
         val key = args.str("key").orEmpty()
-        val category = when (args.str("category")?.lowercase()) {
-            "preference" -> MemoryCategory.PREFERENCE
-            "contact_alias" -> MemoryCategory.CONTACT_ALIAS
-            "routine" -> MemoryCategory.ROUTINE
-            "note" -> MemoryCategory.NOTE
-            else -> MemoryCategory.FACT
-        }
+        val category = MemoryCategory.entries.firstOrNull {
+            it.name.equals(args.str("category"), ignoreCase = true)
+        } ?: MemoryCategory.FACT
         val pinned = args.bool("pinned") ?: false
-        val source = if (args.str("source")?.lowercase() == "voice") {
-            MemorySource.VOICE_COMMAND
-        } else {
+        val source = if (args.str("source")?.lowercase() == "assistant") {
             MemorySource.ASSISTANT
+        } else {
+            MemorySource.VOICE_COMMAND
         }
 
         return when (val result = memoryStore.saveFact(

@@ -34,7 +34,8 @@ class FailoverProviderCoordinator @Inject constructor(
     private val providerRepository: ProviderRepository,
     private val okHttpClient: OkHttpClient,
     private val sessionResumptionStore: SessionResumptionStore,
-    private val auditLogger: AuditLogger? = null
+    private val auditLogger: AuditLogger? = null,
+    private val settingsRepository: com.friday.assistant.settings.SettingsRepository? = null
 ) : LlmProvider {
 
     private val _activeProvider = MutableStateFlow<ProviderConfig?>(null)
@@ -57,6 +58,12 @@ class FailoverProviderCoordinator @Inject constructor(
         get() = _activeProvider.value?.type?.usesDirectAudioStream != false
 
     override suspend fun connect(options: LiveSessionOptions): Flow<ProviderEvent> = channelFlow {
+        if (networkBlocked()) {
+            clearConversationHistory()
+            trySend(ProviderEvent.Error("Private Mode blocks cloud providers", recoverable = false))
+            trySend(ProviderEvent.Disconnected)
+            return@channelFlow
+        }
         closedByClient.set(false)
         _lastFailoverNotice.value = null
         _activeProvider.value = null
@@ -346,19 +353,25 @@ class FailoverProviderCoordinator @Inject constructor(
         }
     }
 
+    private suspend fun networkBlocked(): Boolean = settingsRepository?.settings?.first()?.privateMode == true
+
     override suspend fun sendUserAudio(pcm16Samples: ByteArray, sampleRateHz: Int) {
+        if (networkBlocked()) { disconnect(); clearConversationHistory(); return }
         currentDelegate?.sendUserAudio(pcm16Samples, sampleRateHz)
     }
 
     override suspend fun finishUserAudioTurn() {
+        if (networkBlocked()) { disconnect(); clearConversationHistory(); return }
         currentDelegate?.finishUserAudioTurn()
     }
 
     override suspend fun sendUserText(text: String) {
+        if (networkBlocked()) { disconnect(); clearConversationHistory(); return }
         currentDelegate?.sendUserText(text)
     }
 
     override suspend fun sendToolResult(callId: String, outputJson: String) {
+        if (networkBlocked()) { disconnect(); clearConversationHistory(); return }
         currentDelegate?.sendToolResult(callId, outputJson)
     }
 

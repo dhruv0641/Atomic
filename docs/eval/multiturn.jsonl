@@ -1,0 +1,4 @@
+{"turns":["Atomic, search for universities in Australia","Only Melbourne universities"],"expected_action":{"intent":"open_app","args":{"package_name":"com.android.chrome","search_query":"Melbourne universities"}},"generated":true}
+{"turns":["Send sms to Alice saying hello","Send it to him instead"],"expected_action":{"intent":"send_sms","args":{"recipient_query":"Alice"}},"generated":true}
+{"turns":["Open WhatsApp","No, the second one"],"expected_action":{"intent":"clarify_or_select","args":{"index":2}},"generated":true}
+{"turns":["Atomic, search for Python tutorials","Stop. Open my calendar."],"expected_action":{"intent":"manage_calendar","args":{"action":"list_upcoming"}},"generated":true}

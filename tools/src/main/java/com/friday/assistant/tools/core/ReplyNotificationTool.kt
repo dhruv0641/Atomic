@@ -9,6 +9,8 @@ import com.friday.assistant.tools.ToolCandidate
 import com.friday.assistant.tools.ToolExecutionResult
 import com.friday.assistant.tools.ToolPreparationResult
 import com.friday.assistant.tools.ToolVerificationResult
+import com.friday.assistant.tools.intProp
+import com.friday.assistant.tools.long
 import com.friday.assistant.tools.objectSchema
 import com.friday.assistant.tools.str
 import com.friday.assistant.tools.stringProp
@@ -21,15 +23,17 @@ import javax.inject.Singleton
 
 @Singleton
 class ReplyNotificationTool @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
     private val notificationStore: NotificationStore
 ) : FridayTool {
 
     override val name: String = "reply_notification"
-    override val description: String = "Send a Direct Reply to an active notification using Android RemoteInput. Always requires user confirmation after read-back."
+    override val description: String =
+        "Send a Direct Reply to an active notification using Android RemoteInput. Always requires user confirmation after read-back."
     override val jsonSchema: JsonObject = objectSchema(
         properties = mapOf(
             "notification_key" to stringProp("Exact notification key if already selected"),
+            "expected_post_time_ms" to intProp("Notification postTimeMs bound at confirmation to prevent TOCTOU target drift"),
             "query" to stringProp("App name or sender name to reply to"),
             "message" to stringProp("Reply body text")
         ),
@@ -68,6 +72,7 @@ class ReplyNotificationTool @Inject constructor(
                 readyToConfirmOrExecute = true,
                 resolvedArgs = buildJsonObject {
                     put("notification_key", explicitKey)
+                    put("expected_post_time_ms", item.postTimeMs)
                     put("message", message)
                 },
                 confirmationSummary = "Reply to ${item.appLabel} ($label): \"$message\"",
@@ -94,6 +99,7 @@ class ReplyNotificationTool @Inject constructor(
                     readyToConfirmOrExecute = true,
                     resolvedArgs = buildJsonObject {
                         put("notification_key", item.key)
+                        put("expected_post_time_ms", item.postTimeMs)
                         put("message", message)
                     },
                     confirmationSummary = "Reply to ${item.appLabel} ($label): \"$message\"",
@@ -113,6 +119,7 @@ class ReplyNotificationTool @Inject constructor(
                         subtitle = item.text.content.safeContent.take(80),
                         patchedArgs = buildJsonObject {
                             put("notification_key", item.key)
+                            put("expected_post_time_ms", item.postTimeMs)
                             put("message", message)
                         }
                     )
@@ -126,15 +133,28 @@ class ReplyNotificationTool @Inject constructor(
             ?: return ToolExecutionResult(false, """{"success":false,"error":"Missing notification_key"}""", "Missing notification key.")
         val message = (args.str("message") ?: args.str("reply_text"))
             ?: return ToolExecutionResult(false, """{"success":false,"error":"Missing message"}""", "Reply message is empty.")
+        val expectedPostTimeMs = args.long("expected_post_time_ms")
 
-        val res = notificationStore.sendDirectReply(context, key, message)
+        val res = notificationStore.sendDirectReply(
+            context = context,
+            key = key,
+            replyText = message,
+            expectedPostTimeMs = expectedPostTimeMs
+        )
         return res.fold(
             onSuccess = { label ->
+                val receipt = notificationStore.getReplyReceiptForKey(key)
                 ToolExecutionResult(
                     success = true,
                     outputJson = buildJsonObject {
                         put("success", true)
                         put("recipient", label)
+                        put("notificationKey", key)
+                        put("remoteInputSent", true)
+                        if (receipt != null) {
+                            put("postTimeMs", receipt.postTimeMs)
+                            put("sentAtMs", receipt.sentAtMs)
+                        }
                     }.toString(),
                     spokenSummary = "Sent reply to $label."
                 )

@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,7 +34,6 @@ import com.friday.assistant.ui.theme.FridayGreen
 import com.friday.assistant.ui.theme.FridayRed
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 private enum class HistoryTab {
     CONVERSATIONS,
@@ -174,7 +174,7 @@ fun HistoryScreen(
 
 @Composable
 private fun ConversationHistoryCard(entry: ConversationHistoryEntry) {
-    val timeText = SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault())
+    val timeText = SimpleDateFormat("dd MMM HH:mm:ss", LocalLocale.current.platformLocale)
         .format(Date(entry.createdAtMs))
 
     Card(
@@ -219,7 +219,7 @@ private fun AuditEventCard(event: AuditEvent) {
         RiskLevel.LOW -> FridayAmber
         RiskLevel.HIGH -> FridayRed
     }
-    val timeText = SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault())
+    val timeText = SimpleDateFormat("dd MMM HH:mm:ss", LocalLocale.current.platformLocale)
         .format(Date(event.timestampMs))
 
     Card(

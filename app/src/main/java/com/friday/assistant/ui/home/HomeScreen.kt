@@ -35,9 +35,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicNone
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -72,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.friday.assistant.system.AccessibilityBridgeSnapshot
 import com.friday.assistant.system.FridayAssistantService
 import com.friday.assistant.ui.settings.SettingsUiState
 import com.friday.assistant.ui.theme.FridayAmber
@@ -81,6 +84,8 @@ import com.friday.assistant.ui.theme.FridayRed
 import com.friday.assistant.ui.theme.FridayTeal
 import com.friday.assistant.voice.ConversationMessage
 import com.friday.assistant.voice.ConversationUiState
+import com.friday.assistant.voice.VoiceEngineSnapshot
+import com.friday.assistant.voice.VoiceStage
 import com.friday.assistant.voice.VoiceState
 import com.friday.assistant.wake.WakeCaptureDiagnostics
 import com.friday.assistant.wake.WakeRuntimeSnapshot
@@ -92,6 +97,8 @@ fun HomeScreen(
     conversationState: ConversationUiState,
     wakeState: WakeRuntimeSnapshot,
     wakeDiagnostics: WakeCaptureDiagnostics,
+    accessibilityState: AccessibilityBridgeSnapshot = AccessibilityBridgeSnapshot(),
+    engineSnapshot: VoiceEngineSnapshot = VoiceEngineSnapshot(),
     onToggleWakeWord: () -> Unit,
     onTogglePrivateMode: () -> Unit,
     onPushToTalkStart: () -> Unit,
@@ -106,8 +113,12 @@ fun HomeScreen(
     onSelectConfirmationCandidate: (String) -> Unit,
     onConfirmPendingAction: () -> Unit,
     onCancelPendingAction: () -> Unit,
+    onResumeWake: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenVision: () -> Unit = {},
+    onOpenAutomations: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -169,6 +180,12 @@ fun HomeScreen(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenAutomations) {
+                    Icon(Icons.Rounded.Schedule, contentDescription = "Automations")
+                }
+                IconButton(onClick = onOpenVision) {
+                    Icon(Icons.Rounded.DocumentScanner, contentDescription = "Read image or PDF")
+                }
                 if (conversationState.messages.isNotEmpty()) {
                     IconButton(onClick = onClearTranscript) {
                         Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear transcript")
@@ -233,6 +250,84 @@ fun HomeScreen(
             }
         }
 
+        // Microphone silenced warning banner
+        if (conversationState.isClientSilenced || wakeDiagnostics.isClientSilenced) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = FridayRed.copy(alpha = 0.14f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = FridayRed)
+                    Text(
+                        text = "Microphone input is currently silenced by Android (another app, call, or privacy switch is blocking audio).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Wake service user resume guidance banner (e.g., after reboot or Android FGS restriction)
+        if (wakeState.requiresUserResume) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = FridayAmber.copy(alpha = 0.16f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = FridayAmber)
+                    Text(
+                        text = wakeState.resumeGuidance ?: "Wake listening needs a quick tap to resume.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onResumeWake) {
+                        Text("Resume Wake")
+                    }
+                }
+            }
+        }
+
+        // Accessibility bridge recovery banner
+        if (accessibilityState.needsRebindOrReauth) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = FridayAmber.copy(alpha = 0.14f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = FridayAmber)
+                    Text(
+                        text = "Screen automation service disconnected after system/app update. Re-enable Friday in Accessibility Settings if needed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onOpenAccessibilitySettings) {
+                        Text("Settings")
+                    }
+                }
+            }
+        }
+
         // Orb + state pill
         FridayOrb(
             voiceState = conversationState.voiceState,
@@ -273,13 +368,18 @@ fun HomeScreen(
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             val wakeChipLabel = when {
-                wakeState.isWakeListening -> "Wake: Active"
+                conversationState.isConversationActive -> "Conversation: Active"
+                wakeState.isWakeListening -> "Wake: ${uiState.settings.wakePhrase}"
                 uiState.settings.wakeWordEnabled && wakeState.isServiceRunning -> "Wake: Paused"
                 uiState.settings.wakeWordEnabled -> "Wake: Starting"
                 else -> "Wake: Off"
             }
             Surface(
-                onClick = onToggleWakeWord,
+                onClick = {
+                    if (conversationState.isConversationActive) onInterrupt()
+                    else if (!uiState.settings.wakeWordEnabled) onToggleWakeWord()
+                    else onToggleTapToTalk()
+                },
                 color = wakeChipColor.copy(alpha = 0.14f),
                 shape = MaterialTheme.shapes.large
             ) {
@@ -347,6 +447,34 @@ fun HomeScreen(
                     )
                 }
             }
+
+            if (engineSnapshot.activeBackgroundTasks.isNotEmpty()) {
+                Surface(
+                    color = FridayAmber.copy(alpha = 0.16f),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(
+                        text = "Tasks (${engineSnapshot.activeBackgroundTasks.size}): ${
+                            engineSnapshot.activeBackgroundTasks.joinToString(", ") { it.label }
+                        }",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FridayAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            } else if (engineSnapshot.stage == VoiceStage.RECOVERING || engineSnapshot.stage == VoiceStage.INTERRUPTING) {
+                Surface(
+                    color = FridayAmber.copy(alpha = 0.16f),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Text(
+                        text = if (engineSnapshot.stage == VoiceStage.RECOVERING) "Recovering audio" else "Interrupting",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FridayAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
         if (wakeDiagnostics.isCapturing) {
@@ -357,6 +485,15 @@ fun HomeScreen(
                     if (wakeDiagnostics.isClientSilenced) " • SILENCED" else "",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (wakeDiagnostics.isClientSilenced) FridayRed else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (conversationState.voiceState == VoiceState.LISTENING) {
+            val deviceSuffix = conversationState.activeAudioDevice?.let { " • $it" }.orEmpty()
+            Text(
+                text = "Mic level ${conversationState.inputLevelDbfs.toInt()} dBFS • " +
+                    "floor ${conversationState.noiseFloorDbfs.toInt()} dBFS • " +
+                    "SNR ${conversationState.snrDb.toInt()} dB$deviceSuffix",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (conversationState.isClientSilenced) FridayRed else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -583,13 +720,13 @@ fun HomeScreen(
                     Text(if (conversationState.isPushToTalkActive) "Done" else "Tap Mic")
                 }
 
-                if (conversationState.voiceState == VoiceState.SPEAKING) {
+                if (conversationState.isConversationActive || conversationState.voiceState == VoiceState.SPEAKING) {
                     Button(
                         onClick = onInterrupt,
                         colors = ButtonDefaults.buttonColors(containerColor = FridayAmber),
                         modifier = Modifier.height(48.dp)
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = "Interrupt", tint = Color.Black)
+                        Icon(Icons.Rounded.Stop, contentDescription = if (conversationState.isConversationActive) "End conversation" else "Interrupt", tint = Color.Black)
                     }
                 } else if (conversationState.isSessionActive) {
                     OutlinedButton(

@@ -16,6 +16,11 @@ class FastPathMemoryTest {
         assertEquals("remember_fact", rem!!.toolName)
         assertEquals(RiskLevel.LOW, rem.riskLevel)
 
+        val correction = FastPathRouter.route("Update my preferred language to Gujarati")
+        assertNotNull(correction)
+        assertEquals("remember_fact", correction!!.toolName)
+        assertEquals("\"preferred_language\"", correction.args["key"].toString())
+
         val recall = FastPathRouter.route("what do you remember about coffee")
         assertNotNull(recall)
         assertEquals("recall_memory", recall!!.toolName)

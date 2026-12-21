@@ -46,6 +46,7 @@ class CallContactTool @Inject constructor(
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.CALL_PHONE
     )
+    override val allowsDegradedPermissionExecution: Boolean = true
     override val timeoutMs: Long = 10_000L
 
     override suspend fun prepare(args: JsonObject): ToolPreparationResult {
@@ -124,26 +125,33 @@ class CallContactTool @Inject constructor(
         val label = args.str("resolved_name") ?: number
         val telUri = Uri.fromParts("tel", number, null)
 
-        val hasCallPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
             PackageManager.PERMISSION_GRANTED
-
-        if (hasCallPhone) {
+        ) {
             return try {
                 val telecom = context.getSystemService(TelecomManager::class.java)
                 if (telecom != null) {
                     telecom.placeCall(telUri, null)
                 } else {
-                    val callIntent = Intent(Intent.ACTION_CALL, telUri).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(callIntent)
+                    val callIntent = Intent(Intent.ACTION_CALL, telUri)
+                    val outcome = ActivityLaunchHelper.launch(
+                        context = context,
+                        label = "call to $label",
+                        packageName = null,
+                        intent = callIntent,
+                        notificationId = 4212
+                    )
+                    if (!outcome.succeeded) return outcome.toToolResult(mapOf("dialed" to number, "recipient" to label))
                 }
                 ToolExecutionResult(
                     success = true,
                     outputJson = buildJsonObject {
                         put("success", true)
+                        put("status", LaunchStatus.DISPATCHED.name)
                         put("dialed", number)
+                        put("recipient", label)
                         put("directCall", true)
+                        put("placedCall", true)
                     }.toString(),
                     spokenSummary = "Calling $label."
                 )
@@ -157,30 +165,30 @@ class CallContactTool @Inject constructor(
     }
 
     private fun openDialerFallback(telUri: Uri, label: String, number: String): ToolExecutionResult {
-        return try {
-            val dialIntent = Intent(Intent.ACTION_DIAL, telUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(dialIntent)
+        val dialIntent = Intent(Intent.ACTION_DIAL, telUri)
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = "dialer for $label",
+            packageName = null,
+            intent = dialIntent,
+            notificationId = 4213
+        )
+        return if (outcome.succeeded) {
             ToolExecutionResult(
                 success = true,
                 outputJson = buildJsonObject {
                     put("success", true)
+                    put("status", outcome.status.name)
                     put("dialed", number)
+                    put("recipient", label)
                     put("directCall", false)
+                    put("openedDialer", true)
                     put("note", "CALL_PHONE permission not granted; opened Dialer")
                 }.toString(),
                 spokenSummary = "Phone permission is not granted, so I opened the dialer for $label."
             )
-        } catch (t: Throwable) {
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "Dialer error")
-                }.toString(),
-                spokenSummary = "Could not open dialer for $label."
-            )
+        } else {
+            outcome.toToolResult(mapOf("dialed" to number, "recipient" to label, "directCall" to "false"))
         }
     }
 

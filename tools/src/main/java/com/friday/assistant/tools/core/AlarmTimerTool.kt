@@ -3,7 +3,6 @@ package com.friday.assistant.tools.core
 import android.content.Context
 import android.content.Intent
 import android.provider.AlarmClock
-import com.friday.assistant.core.logging.SafeLog
 import com.friday.assistant.core.safety.ActionCategory
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.tools.FridayTool
@@ -80,8 +79,14 @@ class AlarmTimerTool @Inject constructor(
                 spokenSummary = "No Clock app was found to handle that request."
             )
 
-        return try {
-            context.startActivity(intent)
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = if (kind == "alarm") "alarm" else if (kind == "timer") "timer" else kind.replace('_', ' '),
+            packageName = resolved.packageName,
+            intent = intent,
+            notificationId = 4211
+        )
+        return if (outcome.succeeded) {
             val summary = when (kind) {
                 "alarm" -> {
                     val h = args.int("hour") ?: 0
@@ -99,21 +104,14 @@ class AlarmTimerTool @Inject constructor(
                 success = true,
                 outputJson = buildJsonObject {
                     put("success", true)
+                    put("status", outcome.status.name)
                     put("kind", kind)
                     put("handlerPackage", resolved.packageName)
                 }.toString(),
                 spokenSummary = summary
             )
-        } catch (t: Throwable) {
-            SafeLog.e(TAG, "Failed to launch AlarmClock intent", t)
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "Clock launch error")
-                }.toString(),
-                spokenSummary = "Could not set $kind: ${t.message ?: "error"}."
-            )
+        } else {
+            outcome.toToolResult(mapOf("kind" to kind, "handlerPackage" to resolved.packageName))
         }
     }
 
@@ -135,9 +133,5 @@ class AlarmTimerTool @Inject constructor(
             if (m > 0) add("$m minute${if (m > 1) "s" else ""}")
             if (s > 0 || isEmpty()) add("$s second${if (s != 1) "s" else ""}")
         }.joinToString(" ")
-    }
-
-    companion object {
-        private const val TAG = "AlarmTimerTool"
     }
 }

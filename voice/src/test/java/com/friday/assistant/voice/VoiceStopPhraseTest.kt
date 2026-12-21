@@ -18,7 +18,12 @@ class VoiceStopPhraseTest {
             "stop listening",
             "stop talking",
             "ruko",
-            "band karo"
+            "band karo",
+            "end conversation",
+            "End the conversation!",
+            "stop conversation",
+            "goodbye",
+            "bye Friday"
         )
         positives.forEach { phrase ->
             assertTrue("Expected '$phrase' to be recognized as stop", VoiceConversationController.isStopCommand(phrase))
@@ -38,5 +43,36 @@ class VoiceStopPhraseTest {
         negatives.forEach { phrase ->
             assertFalse("Did not expect '$phrase' to trigger global stop", VoiceConversationController.isStopCommand(phrase))
         }
+    }
+
+    @Test
+    fun distinguishesSilenceFromRealAsrErrors() {
+        assertTrue(
+            VoiceConversationController.isSilenceOnlyAsrOutcome(
+                AsrRecognitionOutcome(text = null, usedOnDevice = true, errorMessage = "Didn't catch any speech")
+            )
+        )
+        assertTrue(
+            VoiceConversationController.isSilenceOnlyAsrOutcome(
+                AsrRecognitionOutcome(text = null, usedOnDevice = false, errorCode = 7, errorMessage = "Anything")
+            )
+        )
+        assertFalse(
+            VoiceConversationController.isSilenceOnlyAsrOutcome(
+                AsrRecognitionOutcome(text = null, usedOnDevice = true, errorMessage = "Microphone permission required")
+            )
+        )
+        assertFalse(
+            VoiceConversationController.isSilenceOnlyAsrOutcome(
+                AsrRecognitionOutcome(text = null, usedOnDevice = true, errorMessage = "On-device speech model is not installed for gu-IN")
+            )
+        )
+    }
+
+    @Test
+    fun recognizesAtomicStopPhrases() {
+        assertTrue(VoiceConversationController.isStopCommand("Atomic stop"))
+        assertTrue(VoiceConversationController.isStopCommand("Hey Atomic, stop!"))
+        assertTrue(VoiceConversationController.isStopCommand("cancel atomic"))
     }
 }

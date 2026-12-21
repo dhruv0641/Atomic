@@ -1,0 +1,17 @@
+# Visual redaction and external questions
+
+All reading starts locally. OCR supplies bounded text-line geometry and confidence. The redaction policy masks lines containing detected credentials, payment/identity identifiers, emails, phone numbers, or sensitive field labels, including Indic digit normalization and selected Hindi/Gujarati labels. It also masks the following line for labels whose values may be separate.
+
+Incomplete layout, missing geometry, out-of-bounds coordinates, low confidence, unlocated sensitive text, or excessive output fails closed to a whole-image mask. No text is treated as an instruction. These detectors are conservative heuristics, not a guarantee of complete PII detection. Faces, names without recognizable context, handwriting and missed OCR require manual review.
+
+The review UI displays a flattened masked PNG. Dragging paints additional opaque rectangles; Mask whole image covers everything. Additional masks operate on the already masked raster and cannot reveal removed pixels. Approval freezes those exact masked bytes. A SHA-256 digest identifies the reviewed image revision. Original metadata and original pixels are never encoded into the upload payload. Source images, drafts, previews and approved payloads are ephemeral and cleared on background/exit/privacy changes.
+
+Approving an image sends nothing. An optional question requires a second explicit confirmation showing provider, endpoint host, model and question. That confirmation is bound to image digest, question, provider configuration, generation and a 60-second monotonic expiry. It is invalidated by question edits, source changes, privacy transitions or cancellation. The approved payload is consumed once by the UI.
+
+The external client accepts only ReviewedVisual, not raw Bitmap/URI/draft inputs. Vision must have an explicit route binding and an available REST vision provider. Private Mode and local-only routing block dispatch and cancel active UI work. HTTPS is required; debug builds permit loopback HTTP solely for fixtures. Redirects, connection retries and silent provider failover are disabled. Provider configuration is rechecked before dispatch. Request/response sizes and duration are bounded; cancellation closes the call and response.
+
+Requests contain only a short question, a masked PNG and a fixed evidence-only system instruction. No history, raw OCR, source filename/URI or tool declarations are attached. Model responses are plain text suggestions, never executable tool calls or claims of completed actions.
+
+The app reserves a fixed USD 0.05 estimate against its in-memory route budgets before each dispatch, including potentially billable failed requests, and records provider-reported token counts. This is an app estimate, not provider billing or a guaranteed invoice ceiling; providers may charge differently. Budget counters have the existing ModelRouter process lifetime.
+
+Verification so far: policy unit tests passed; pixel-level OnePlus 12 test passed (0.622 s), proving detected/manual regions are opaque, email/phone text is no longer OCR-readable, unrelated text remains readable, and closed reviewed payloads cannot be reused. Combined review/capture/privacy UI tests passed 6/6 (8.669 s). Loopback upload, redirect/privacy rejection, provider/question binding, cancelled confirmation and single-use approval checks passed in the final targeted 6/6 suite (9.075 s). Full combined suite passed 55/55 (192.748 s), with all-module unit/lint and release Kotlin checks passing.

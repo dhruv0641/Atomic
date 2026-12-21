@@ -47,11 +47,14 @@ object ScreenControlPolicy {
         "com.lastpass.lpandroid",
         "proton.android.pass",
         "com.nordpass.android.app.password.manager",
-        // System Settings / Lock / Package Installer
+        // System Settings / Lock / Package Installer / Permission Controller
         "com.android.settings",
         "com.android.systemui",
         "com.google.android.packageinstaller",
         "com.android.packageinstaller",
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller",
+        "com.android.managedprovisioning",
         "com.oplus.safecenter",
         "com.coloros.safecenter",
         "com.oplus.settings"
@@ -78,7 +81,8 @@ object ScreenControlPolicy {
         "protonpass",
         "nordpass",
         "keyguard",
-        "credential"
+        "credential",
+        "permissioncontroller"
     )
 
     fun isHardBlocked(packageName: String?): Boolean {

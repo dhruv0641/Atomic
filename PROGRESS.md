@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** All Phases (P1–P8) Complete & Signed Release APK Verified (`v1.0.0`).
+**Current Milestone:** Master Transformation **P7-2 Done** — **59/86 (69%)**, 27 tasks remain. Encrypted automation definitions and reference-only scheduling are implemented, including exact-access fallback, local reminders/briefings, runtime privacy/permission/revision checks, deduplication and safe resume boundaries. Core/settings tests, core/app lint and debug app/test installs passed. Final OnePlus 12 scheduling/storage/migrations/persistence suite passed **10/10 in 29.763 s** on 2026-12-19; core/settings JaCoCo reports generated. Full combined regression remains Phase 6's **55/55 in 192.748 s** before scheduling; Phase 7 has targeted verification. Timing/OEM/accuracy limits are in TEST_REPORT.md. Now implementing P7-3 event triggers.
 
 ---
 
@@ -174,4 +174,165 @@
 
 ## Untested / Pending
 - **Manual physical checks (`MANUAL_TESTS.md`):** Live spoken `"Hey Friday"` across room with screen off, live spoken push-to-talk & speaker barge-in after `16_000 Hz` AEC alignment, incoming telephony call preemption, physical contacts/call/SMS/clock/maps + voice `"yes"` confirmation checks, Phase 4 QS tile / widget / default assistant / floating stop / OxygenOS battery checks, Phase 5 Memory / Private Mode UI & voice checks, Phase 6 Notification Listener / Accessibility allowlist / WhatsApp-IG-FB composer checks, Phase 7 live Remote MCP server / Plugins tab UI checks, and Phase 8 Diagnostics UI check / release APK sideload smoke test / 8h overnight battery soak.
+
+---
+
+## Milestone: Phase 0 — Mandatory Repository Audit & Fresh Baseline (2026-12-18)
+
+### Objective
+Audit the complete repository per `MASTER_IMPLEMENTATION.md` §5, establish Git rollback protection, inspect the connected OnePlus 12 (`CPH2573`), run fresh unit/lint/instrumented baselines, and create persistent engineering documentation and trackers.
+
+### Repository findings
+- 10 Gradle modules (`:app`, `:core`, `:settings`, `:memory`, `:wake`, `:voice`, `:providers`, `:tools`, `:automation`, `:plugins`) compiling against `minSdk=35`, `compileSdk=37`, `targetSdk=37`, `arm64-v8a`.
+- `master` was at `4aa04f4` with 21 uncommitted/untracked changes plus `MASTER_IMPLEMENTATION.md`. Created safe branch `impl/master-transformation` with baseline checkpoint `75c4dde`.
+- `VoiceConversationController` is 2,126 lines combining UI state, session ownership, audio focus/mode, playback, barge-in, fast-path dispatch, confirmation gating, and history persistence.
+- `SherpaWakeWordEngine.start()`/`stop()` hold `lifecycleMutex` while calling `captureJob?.cancelAndJoin()` over blocking `AudioRecord.read(..., READ_BLOCKING)`.
+- `FridayAssistantService.startSpeechWake()` holds an untimed `PARTIAL_WAKE_LOCK ("Friday:AtomicWake")` and loops `SpeechRecognizer` continuously whenever `wakePhrase` is `"Atomic"` / `"Hey Atomic"`.
+- `SpeechInputGain` uses a static floor (`rms < 0.00015`) without adaptive noise-floor estimation, SNR gating, clipping metrics, soft limiting, or pre-roll buffer.
+
+### Root cause
+1. **Live wake lock / battery drain:** `startSpeechWake` enters an unbounded `while(isActive)` loop holding `Friday:AtomicWake` indefinitely on device (`ACQ=-1h11m8s203ms` observed in `dumpsys power`).
+2. **Baseline instrumented failures (3/26):** Combined run failed `diagnoseLiveMicAndSpeechRecognizerOnDevice` (passed `1/1` in isolation — indicates active service / cross-test mic interference) and two `Phase4WakeSystemInstrumentedTest` cases timed out because persisted user DataStore had `wakePhrase = "Atomic"`, bypassing `SherpaWakeWordEngine`.
+3. **Baseline lint failures (6 errors):** `:tools` (`CallContactTool` `[MissingPermission]`), `:plugins` (`BuiltInPlugins` `[MissingPermission]`), `:app` (`HistoryScreen` & `MemoryScreen` `[NonObservableLocale]`).
+
+### Files changed
+- Created `TASK_TRACKER.md`, `IMPLEMENTATION_PLAN.md`, `TEST_REPORT.md`, and `docs/engineering/{BASELINE,CAPABILITY_MATRIX,ARCHITECTURE,DECISIONS,IMPLEMENTATION_PLAN,BENCHMARKS,DEVICE_TESTS,KNOWN_ISSUES,SECURITY_MODEL}.md`.
+
+### Architectural decisions
+- Preserved existing 10-module layout and `master` untouched; all new engineering execution tracks on `impl/master-transformation`.
+- Established `TASK_TRACKER.md` + `docs/engineering/*` as shared truth for both human inspection and the Codex/Antigravity overnight orchestrator.
+
+### Implementation completed
+- Completed Phase 0.1–0.4 full audit, Git checkpoint (`75c4dde`), OnePlus 12 read-only ADB profiling, fresh Gradle/lint/instrumented baseline, and engineering documentation suite.
+
+### Build commands executed
+- `$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat testDebugUnitTest --no-configuration-cache` → **BUILD SUCCESSFUL (43s)**
+- `$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat :app:assembleDebug lintDebug --continue --no-configuration-cache` → `:app:assembleDebug` **PASS**; `lintDebug` **FAIL** (6 errors in `:tools`, `:plugins`, `:app`)
+- `.\gradlew.bat :app:installDebug :app:installDebugAndroidTest --no-configuration-cache` → **BUILD SUCCESSFUL (28s)** (in-place upgrade preserving app data/permissions)
+
+### Automated test results
+- **Unit tests:** 29 suites, **79 passed, 0 failed, 0 skipped**.
+- **Phase S Instrumented Spikes:** **3/3 passed** (9s).
+- **Phases 1–8 Non-Spike Combined Run:** **26 run, 23 passed, 3 failed** (173.3s).
+- **Isolated `diagnoseLiveMicAndSpeechRecognizerOnDevice`:** **1/1 passed** (14.5s).
+
+### Physical-device results
+- OnePlus 12 (`CPH2573`, `SM8650`, Android 17 / SDK 37, `CPH2573_17.0.0.100(EX01)`, 11.48 GB RAM, ~2.94 GB available).
+- `RECORD_AUDIO` granted; contacts/phone/SMS/calendar/notifications denied; `FridayAccessibilityService` bound; Default Assistant = Google; active `Friday:AtomicWake` wakelock observed pre-upgrade.
+
+### Performance measurements
+- `Phase8Perf` baseline: `LOCAL_FAST_PATH(n=10)` `p50=8ms p95=10ms`; `CLOUD_FIRST_AUDIO_LOOPBACK(n=5)` `p50=12ms p95=124ms`; `MEMORY` `totalPss=147.0MB`, `nativePss=24.3MB`, `dalvikPss=4.1MB`, `javaHeapUsed=7.2MB`.
+
+### Security considerations
+- Confirmed debug cert SHA-256 (`365df7b8...`) continuity across in-place `:app:installDebug`; `0` secret leaks in `adb logcat -d` scan; no `adb uninstall` or `pm clear` executed.
+
+### Remaining limitations
+- Overnight orchestrator not yet created/tested (`ORCH-1..5`).
+- 3 baseline combined-run instrumented failures and 6 lint errors open (`Phase 1`).
+
+### Next implementation step
+Complete `docs/engineering/*`, build & test the Codex + Antigravity overnight orchestrator (`ORCH-1..5`), then execute Phase 1 (Priority 0) voice reliability & baseline defect fixes.
+
+---
+
+## Milestone: Phase 1 (Priority 0) — Voice Reliability & Baseline Defect Fixes (2026-12-18)
+
+### Objective
+Resolve all P0 voice/wake reliability bugs, microphone ownership deadlocks, quiet-speech DSP defects, Gemini metadata edge cases, baseline Lint failures, instrumentation isolation races, and boot/upgrade recovery issues (`P1-1`..`P1-8`).
+
+### Root cause & fixes implemented
+1. **`P1-1` (Sherpa `"Atomic"`/`"Hey Atomic"` KWS):** Expanded `WakeKeywords.kt` with CMU ARPAbet variants (`en-IN` & `en-US`) and added 0.25s leading-silence priming in `SherpaWakeWordEngine.evaluatePcm16kHz`, eliminating `Friday:AtomicWake` endless `PARTIAL_WAKE_LOCK` + continuous `SpeechRecognizer` standby.
+2. **`P1-2` (Deterministic Mic Ownership):** Added `AudioSessionManager` + non-blocking `AudioRecord.stop()` before bounded join outside `lifecycleMutex`, `ERROR_DEAD_OBJECT` auto-recovery, and stale-callback filtering across `:core`, `:wake`, and `:voice`.
+3. **`P1-3` (Quiet Speech & Diagnostics):** Upgraded `SpeechInputGain` with adaptive noise-floor tracking, SNR gating, soft tanh limiter, clipping detection, route-aware calibration, `PcmPreRollRingBuffer`, and `isClientSilenced` diagnostics surfaced to controller and Home UI.
+4. **`P1-4` (Gemini Tool Metadata):** Verified and unit-tested `thought_signature` / `extra_content` preservation across streaming deltas and non-streaming tool calls in `OpenAiCompatibleTextProvider`.
+5. **`P1-5` (Lint):** Resolved all 6 baseline Lint errors (`CallContactTool`, `tools/AndroidManifest.xml`, `plugins/AndroidManifest.xml`, `HistoryScreen`, `MemoryScreen`).
+6. **`P1-6` + `P1-8` (Test Determinism & 50x Stress):** Added strict `@Before`/`@After` cleanup in `PhaseSSpikeInstrumentedTest`, `Phase2ProvidersVoiceInstrumentedTest`, and `Phase4WakeSystemInstrumentedTest`; added `spike4` (`Atomic`/`Hey Atomic` TTS) and `fiftyConsecutiveWakeAndConversationHandoversNeverDeadlockOrLeak`.
+7. **`P1-7` (Recovery & Visibility):** Added `FridayBootAndPackageReceiver`, `AccessibilityBridgeState`, and `WakeRecoveryNotifier` for boot/package-upgrade recovery and actionable permission/service UI banners.
+
+### Build & test results
+- `.\gradlew.bat testDebugUnitTest lintDebug --no-configuration-cache --console=plain`: **32 suites, 89 tests passed, 0 failed, 0 skipped; 0 lint errors**.
+- OnePlus 12 (`CPH2573`) `PhaseSSpikeInstrumentedTest`: **4/4 passed** (`14.932s`).
+- OnePlus 12 Full Combined (`-e package com.friday.assistant`): **31/31 passed** (`171.483s`).
+- OnePlus 12 Varied-Order (`Phase4 -> Phase2 -> PhaseS`): **19/19 passed** (`140.071s`).
+- `dumpsys power`: `0` active `Friday` wakelocks; `adb logcat -d`: `REAL_SECRET_LEAKS=0`.
+
+### Next implementation step
+Execute Phase 2 (`P2-1`..`P2-8`): authoritative `VoiceState` machine, `VoiceConversationController` decomposition, multilingual streaming ASR evaluation, pre-roll integration, full-duplex barge-in (`<=250ms`), incremental TTS & BT/telephony recovery.
+
+---
+
+## Milestone: Phase 2 — Unified Conversation Engine (2026-12-18)
+
+### Objective
+Deliver the modular real-time voice conversation architecture (`P2-1`..`P2-8`), eliminate `NonCancellable` audio-lease leaks, and verify end-to-end multilingual ASR, wake pre-roll continuity, full-duplex barge-in, incremental TTS streaming, multi-turn context tracking, and Bluetooth/telephony routing on OnePlus 12.
+
+### Root cause & fixes implemented
+1. **`P2-1` + `P2-2` (Authoritative `VoiceStateMachine` & Modular Engine):** Implemented 10-stage `VoiceStateMachine` (`Disabled`..`Recovering`) with monotonic `sessionId`/`turnId` fencing and stale-event dropping; decomposed `VoiceConversationController` into `SessionCoordinator`, `SpeechInputEngine`, `SpeechOutputEngine`, `WakeCoordinator`, `AudioRoutingMonitor`, and `ConversationContextTracker`.
+2. **NonCancellable Lease Ownership Race Fix:** Committed `source`/`leaseId` assignments *inside* `withContext(NonCancellable)` before `ensureActive()` across `LiveAsrSession`, `SherpaWakeWordEngine`, and `SpeechInputEngine`, eliminating `AudioRecord`/lease leaks during coroutine cancellation (`0` `AudioSessionMgr` timeouts across 35/35 + 23/23 tests).
+3. **`P2-3` + `P2-4` (Multilingual ASR & Pre-Roll Continuity):** Built `MultilingualAsrRouter` + `SherpaStreamingAsrEngine`, published `docs/engineering/ASR_LANGUAGE_REPORT.md` from OnePlus 12 telemetry (`en-IN` `INSTALLED`, `hi-IN` `SUPPORTED_DOWNLOADABLE`, `gu-IN` `UNSUPPORTED`), and wired `SpeechEndpointDetector` + `WakeCoordinator` pre-roll + `WakePhrasePrefixStripper`.
+4. **`P2-5` + `P2-6` + `P2-7` + `P2-8`:** Hardened `BargeInDetector` (`8ms` `AudioTrack` flush `<= 250ms`), `SpeechClauseSplitter` incremental TTS with configurable voice/speed/pitch/pause/style/humour, `ConversationContextTracker` + post-stop fallback guard (`AsrAttemptPolicy`), and `AudioRoutingMonitor` BT SCO/BLE + telephony preemption/recovery.
+
+### Build & test results
+- `.\gradlew.bat testDebugUnitTest lintDebug :app:installDebug :app:installDebugAndroidTest "-Pksp.incremental=false" --no-configuration-cache`: **35 suites, 100 tests passed, 0 failed, 0 skipped; 0 lint errors**.
+- OnePlus 12 (`CPH2573`) Full Combined Suite: **35/35 passed** (`167.522s`).
+- OnePlus 12 Varied-Order Suite (`PhaseSSpike -> Phase4 -> Phase2`): **23/23 passed** (`139.446s`).
+- `dumpsys power`: `Wake Locks: size=0` (`0` Friday wakelocks); `dumpsys activity services`: FGS stopped cleanly; `REAL_SECRET_LEAKS=0`.
+
+### Next implementation step
+Execute Phase 3 (`P3-1`..`P3-8`): centralized Intelligence Orchestrator (`IntentRouter` L1–L4, `CapabilityRegistry`, typed `AgentTask`/`TaskStep` DAG `TaskPlanner` & `TaskExecutor`, `ConversationOrchestrator`, `ObservationEngine`/`ResultVerifier`, `AuthorizationEngine` with `BiometricPrompt`, `RecoveryCoordinator`, capability-driven `ModelRouter`).
+
+---
+
+## Milestone: Phase 4 (Master Transformation) — Android & Application Control (2026-12-18)
+
+### Objective
+Expand deterministic device/system tools, SAF/MediaStore file management, Email/Messaging confirmation & handoff verification, `NotificationStore` prioritization/grouping/dismissal, semantic `ScreenAutomationEngine`, OxygenOS 17 resilience, and verify end-to-end on OnePlus 12 (`P4-1`..`P4-7`).
+
+### Implementation completed
+1. **`P4-1` (System, Connectivity, Display, Contacts, Calendar, Share):** Added [`ConnectivityTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ConnectivityTool.kt), [`DisplayControlTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/DisplayControlTool.kt), [`SystemDiagnosticsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/SystemDiagnosticsTool.kt), [`ContactsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ContactsTool.kt), [`ShareContentTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ShareContentTool.kt), conflict checking in [`CalendarTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/CalendarTool.kt), and deterministic [`FastPathRouter`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/router/FastPathRouter.kt) / [`IntentRouter`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/router/IntentRouter.kt) routes.
+2. **`P4-2` (SAF & MediaStore Files):** Implemented [`FileManagerTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/FileManagerTool.kt) supporting `search`, `open`, `copy`, `rename`, `organize`, confirmed `delete`, date-window filtering (`yesterday`), and PDF discovery via `FileProvider` ([`file_paths.xml`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/res/xml/file_paths.xml)).
+3. **`P4-3` (Email & Communication Binding):** Added [`EmailTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/EmailTool.kt) separating draft/attach/send with confirmation binding, upgraded [`SendSmsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/SendSmsTool.kt) & [`SocialMessageTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/SocialMessageTool.kt), and distinguished `SUBMITTED` vs `HANDED_OFF` in [`ObservationVerifier`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/ObservationVerifier.kt).
+4. **`P4-4` (Notification Store & Dismissal):** Upgraded [`NotificationStore`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/automation/src/main/java/com/friday/assistant/automation/NotificationStore.kt), [`ReadNotificationsTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ReadNotificationsTool.kt), [`ReplyNotificationTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/ReplyNotificationTool.kt), and [`DismissNotificationTool`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/tools/src/main/java/com/friday/assistant/tools/core/DismissNotificationTool.kt) with priority ranking, grouped summaries, TOCTOU `expected_post_time_ms` protection, and ongoing-notification guards.
+5. **`P4-5` (Semantic Screen Automation):** Upgraded [`ScreenAutomationEngine`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/automation/src/main/java/com/friday/assistant/automation/ScreenAutomationEngine.kt), [`AppCompatibilityMatrix`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/automation/src/main/java/com/friday/assistant/automation/AppCompatibilityMatrix.kt), and [`ScreenControlPolicy`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/core/src/main/java/com/friday/assistant/core/safety/ScreenControlPolicy.kt) with semantic-selector reacquisition, event-driven `awaitWindowTransition`, `permissioncontroller`/`managedprovisioning` hard blocks, sensitive OTP/password halt, duplicate-action immediate halt, and bounded unchanged-screen cap.
+6. **`P4-6` (OxygenOS 17 & System Entrypoints):** Hardened [`OxygenOsGuideHelper`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/OxygenOsGuideHelper.kt), [`FridayWidgetProvider`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayWidgetProvider.kt), [`FridayRecognitionService`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayRecognitionService.kt), [`FridayAccessibilityService`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/system/FridayAccessibilityService.kt), and [`SettingsScreen`](file:///C:/Users/dobar_zdc9vhh/AndroidStudioProjects/Atom/app/src/main/java/com/friday/assistant/ui/settings/SettingsScreen.kt).
+
+### Build & test results
+- `testDebugUnitTest` + `lintDebug`: **41 suites, 116 tests passed, 0 failed, 0 skipped; 0 lint errors across all 10 modules**.
+- OnePlus 12 (`CPH2573`) `Phase4ToolsAndSystemInstrumentedTest`: **5/5 passed** (`0.948 s`).
+- OnePlus 12 Full Combined Suite (`adb shell am instrument -w com.friday.assistant.test/androidx.test.runner.AndroidJUnitRunner`): **41/41 passed** (`167.324 s`).
+- `dumpsys power`: `Wake Locks: size=0`; `logcat`: `0` secret leaks.
+
+### Next implementation step
+Phase 5 is in progress; P5-1 is complete (see below).
+
+---
+
+## Milestone: Phase 5 — Encrypted memory schema foundation (2026-12-18)
+
+### Implementation completed
+- Added Room/SQLCipher schema v3 with additive `MIGRATION_2_3` and registered the complete v1→v2→v3 migration chain.
+- Added ten memory categories while preserving all five legacy category values and existing records.
+- Added owner, source reference, confidence, importance, sensitivity, retention, expiration, verification, embedding model version, sync and deletion status metadata to persistent/domain records.
+- Preserved metadata when saving an existing key. Enabled Room schema export and included the generated v3 schema in the workspace changes.
+- Added encrypted v2 migration/round-trip coverage, updated the existing v1 migration test, and added a repository regression test. Details: `docs/engineering/MEMORY_SCHEMA.md`.
+
+### Verification
+- All-module unit tests: 116 passed initially; memory tests rerun after adding metadata regression coverage: 3/3 passed (117 total tests across the final source).
+- Debug app and AndroidTest APK builds passed; full-project `lintDebug` passed.
+- Debug app/test APKs installed in place on OnePlus 12.
+- `MemorySchemaMigrationInstrumentedTest`, `Phase5MemoryPrivateModeInstrumentedTest`, and `FridayPersistenceInstrumentedTest`: **5/5 passed**, 4.002 s.
+- `git diff --check`: passed.
+- P5-2 through P5-7 remain pending; metadata storage alone does not implement retention, synchronization or hybrid retrieval policies.
+
+### Next implementation step
+P5-2 completed: bounded exact-key/keyword candidates, key entity overlap, local 256-dimensional feature-hashed trigram similarity, recency/relevance/importance/pin ranking, and owner/sensitivity/expiry/deletion/confidence filters. No unrelated top-N fallback; Unicode tokens and zero limits handled. Settings rechecked before recording access. Maximum 769 candidates and 50 results. This lexical baseline does not provide trained semantic synonym retrieval; see `docs/engineering/MEMORY_RETRIEVAL.md`.
+
+Verification: memory unit tests **7/7 passed**, memory lint, debug/test APK build/install passed. OnePlus 12 encrypted DAO/migration and repository/Private Mode tests **2/2 passed**, **3.735 s**. `git diff --check` passed. Full regression was not repeated for P5-2.
+
+P5-3 and P5-4 completed. Exact deduplication and stable preferred-field keys support explicit corrections without retaining obsolete active facts; inferred contradictions are blocked and new suggestions expire with confidence below automatic recall threshold. Transactional erasure propagates into current history/audit stores, supports literal query matching and frozen date-range confirmation, and rolls back source deletions if memory deletion fails.
+
+P5-5/P5-6/P5-7 are in final verification. Added a settings/persistence write lease, HTTP/WebSocket/MCP guards, cancellation/context clearing, offline-only ASR and offline TTS selection, learning/retention controls and export redaction. Existing encrypted migration plus expanded rollback/date/correction device tests passed. The new production graph probe initially failed because its Hilt entrypoint was test-only; it was moved into the debug source set and is being rebuilt. Details: `docs/engineering/MEMORY_POLICIES.md`.
+
+Current verification: memory unit tests 10/10, providers 17/17, settings 4/4; full-project lint passed before the debug-harness adjustment. Final build, production binding probe, device UI and combined suite remain pending.
+
 

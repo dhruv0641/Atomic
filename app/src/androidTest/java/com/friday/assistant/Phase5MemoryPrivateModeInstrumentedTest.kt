@@ -38,7 +38,7 @@ import java.io.File
 class Phase5MemoryPrivateModeInstrumentedTest {
 
     @Test
-    fun sqlCipherMigratesV1ToV2AndEncryptsMemoryAndHistory(): Unit = runBlocking {
+    fun sqlCipherMigratesV1ToV4AndEncryptsMemoryAndHistory(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         System.loadLibrary("sqlcipher")
 
@@ -79,9 +79,9 @@ class Phase5MemoryPrivateModeInstrumentedTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // Re-open with Room at v2 using MIGRATION_1_2
+        // Re-open with Room at v4 using the complete migration chain
         val db = Room.databaseBuilder(context, FridayDatabase::class.java, dbName)
-            .addMigrations(FridayDatabase.MIGRATION_1_2)
+            .addMigrations(FridayDatabase.MIGRATION_1_2, FridayDatabase.MIGRATION_2_3, FridayDatabase.MIGRATION_3_4)
             .openHelperFactory(factory)
             .build()
 
@@ -98,7 +98,8 @@ class Phase5MemoryPrivateModeInstrumentedTest {
             memoryItemDao = db.memoryItemDao(),
             historyDao = db.conversationHistoryDao(),
             auditLogger = auditLogger,
-            settingsRepository = settingsRepo
+            settingsRepository = settingsRepo,
+            database = db
         )
 
         // Verify v1 audit row survived migration
@@ -147,9 +148,38 @@ class Phase5MemoryPrivateModeInstrumentedTest {
         settingsRepo.update { it.copy(privateMode = false) }
         val prep = forgetTool.prepare(buildJsonObject { put("query", "coffee") })
         assertTrue(prep.readyToConfirmOrExecute)
+        assertTrue(memoryRepo.saveHistoryTurn("s2", true, "coffee_pref: oat latte", "Local"))
+        db.openHelper.writableDatabase.execSQL("CREATE TEMP TRIGGER reject_memory_delete BEFORE DELETE ON memory_items BEGIN SELECT RAISE(ABORT, 'rollback probe'); END")
+        val memoryId = memoryRepo.listAllMemories().single().id
+        assertTrue(runCatching { memoryRepo.deleteMemory(memoryId) }.isFailure)
+        assertEquals(1, memoryRepo.listAllMemories().size)
+        assertEquals(2, memoryRepo.observeHistory(10).first().size)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_memory_delete")
         val forgetRes = forgetTool.execute(prep.resolvedArgs)
         assertTrue(forgetRes.success)
         assertTrue(memoryRepo.listAllMemories().isEmpty())
+        assertEquals(listOf("Normal turn"), memoryRepo.observeHistory(10).first().map { it.text })
+
+        val start = java.time.LocalDate.now().minusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        db.memoryItemDao().upsert(com.friday.assistant.memory.MemoryItemEntity(
+            key = "dated_note", content = "Yesterday note", category = "NOTE", source = "USER_MANUAL",
+            pinned = false, createdAtMs = start + 1000, updatedAtMs = start + 1000, lastAccessedAtMs = 0))
+        db.conversationHistoryDao().insert(com.friday.assistant.memory.ConversationHistoryEntity(
+            sessionId = "dated", isUser = true, text = "Yesterday transcript",
+            pathLabel = "Local", createdAtMs = start + 1000))
+        val dated = forgetTool.prepare(buildJsonObject { put("query", "what I told you yesterday") })
+        assertTrue(dated.readyToConfirmOrExecute)
+        assertTrue(dated.resolvedArgs.toString().contains("date:"))
+        assertTrue(forgetTool.execute(dated.resolvedArgs).success)
+        assertTrue(memoryRepo.listAllMemories().isEmpty())
+        assertEquals(listOf("Normal turn"), memoryRepo.observeHistory(10).first().map { it.text })
+        val firstPreference = memoryRepo.saveFact("", "my preferred language is Hindi", MemoryCategory.PREFERENCE) as MemoryWriteResult.Saved
+        val correction = com.friday.assistant.tools.router.FastPathRouter.route("Update my preferred language to Gujarati")!!
+        assertTrue(rememberTool.execute(correction.args).success)
+        assertEquals(firstPreference.item.id, memoryRepo.listAllMemories().single().id)
+        assertTrue(memoryRepo.getRelevantMemories("Hindi").isEmpty())
+        assertTrue(memoryRepo.getRelevantMemories("Gujarati").single().content.contains("Gujarati"))
+        assertTrue(memoryRepo.deleteMemory(firstPreference.item.id))
 
         db.close()
         val header = dbFile.readBytes().take(16).toByteArray().decodeToString()

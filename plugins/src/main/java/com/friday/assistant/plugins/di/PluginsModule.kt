@@ -19,6 +19,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import java.io.File
+import okhttp3.OkHttpClient
 import javax.inject.Named
 import javax.inject.Singleton
 
@@ -28,6 +29,7 @@ abstract class PluginsBindingsModule {
     @Binds @IntoSet abstract fun bindCalculatorPlugin(impl: CalculatorPlugin): FridayPlugin
     @Binds @IntoSet abstract fun bindDeviceDiagnosticsPlugin(impl: DeviceDiagnosticsPlugin): FridayPlugin
     @Binds @IntoSet abstract fun bindClipboardPlugin(impl: ClipboardPlugin): FridayPlugin
+    @Binds @IntoSet abstract fun bindCompanionPlugin(impl: com.friday.assistant.plugins.companion.CompanionPlugin): FridayPlugin
 }
 
 @Module
@@ -55,5 +57,7 @@ object PluginsModule {
 
     @Provides
     @Singleton
-    fun provideMcpClient(): McpClient = McpClient()
+    fun provideMcpClient(httpClient: OkHttpClient): McpClient = McpClient(
+        httpClient.newBuilder().readTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
+    )
 }

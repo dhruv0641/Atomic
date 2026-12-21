@@ -2,10 +2,10 @@ package com.friday.assistant
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -56,7 +56,7 @@ private enum class FridayTab(val label: String, val icon: ImageVector) {
 }
 
 @AndroidEntryPoint
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val homeViewModel: HomeViewModel by viewModels()
 
@@ -104,8 +104,10 @@ private fun FridayRoot(
 ) {
     val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val conversationState by homeViewModel.conversationState.collectAsStateWithLifecycle()
+    val engineSnapshot by homeViewModel.engineSnapshot.collectAsStateWithLifecycle()
     val wakeState by homeViewModel.wakeState.collectAsStateWithLifecycle()
     val wakeDiagnostics by homeViewModel.wakeDiagnostics.collectAsStateWithLifecycle()
+    val accessibilityState by homeViewModel.accessibilityState.collectAsStateWithLifecycle()
     var currentTab by rememberSaveable { mutableStateOf(FridayTab.HOME) }
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
 
@@ -157,6 +159,8 @@ private fun FridayRoot(
                         conversationState = conversationState,
                         wakeState = wakeState,
                         wakeDiagnostics = wakeDiagnostics,
+                        accessibilityState = accessibilityState,
+                        engineSnapshot = engineSnapshot,
                         onToggleWakeWord = homeViewModel::onToggleWakeWord,
                         onTogglePrivateMode = homeViewModel::onTogglePrivateMode,
                         onPushToTalkStart = homeViewModel::onPushToTalkStart,
@@ -171,8 +175,12 @@ private fun FridayRoot(
                         onSelectConfirmationCandidate = homeViewModel::onSelectConfirmationCandidate,
                         onConfirmPendingAction = homeViewModel::onConfirmPendingAction,
                         onCancelPendingAction = homeViewModel::onCancelPendingAction,
+                        onResumeWake = homeViewModel::onResumeWake,
+                        onOpenAccessibilitySettings = homeViewModel::onOpenAccessibilitySettings,
                         onOpenSettings = { currentTab = FridayTab.SETTINGS },
                         onOpenPermissions = { showOnboarding = true },
+                        onOpenVision = { homeViewModel.openVision() },
+                        onOpenAutomations = { homeViewModel.openAutomations() },
                         modifier = contentModifier
                     )
                     FridayTab.HISTORY -> HistoryScreen(
