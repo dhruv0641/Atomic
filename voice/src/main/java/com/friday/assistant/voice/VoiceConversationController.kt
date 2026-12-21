@@ -50,8 +50,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -120,6 +123,13 @@ data class ConversationUiState(
     val aecActive: Boolean = false
 )
 
+/** High-frequency audio level telemetry decoupled from [ConversationUiState] (D-19). */
+data class AudioTelemetryUi(
+    val inputLevelDbfs: Float = -90f,
+    val noiseFloorDbfs: Float = -90f,
+    val snrDb: Float = 0f
+)
+
 /**
  * Coordinates Friday's voice conversation engine across modular collaborators:
  * - [VoiceStateMachine]: authoritative 10-stage state machine & session/turn token fencing
@@ -144,7 +154,9 @@ class VoiceConversationController @Inject constructor(
     private val wakeWordEngine: WakeWordEngine,
     private val memoryStore: MemoryStore,
     private val audioSessionManager: AudioSessionManager,
-    private val conversationOrchestrator: ConversationOrchestrator
+    private val conversationOrchestrator: ConversationOrchestrator,
+    private val automationVoiceGateway: com.friday.assistant.core.automation.AutomationVoiceGateway =
+        com.friday.assistant.core.automation.AutomationVoiceGateway()
 ) {
     constructor(
         context: Context,
@@ -283,6 +295,15 @@ class VoiceConversationController @Inject constructor(
 
     private val _uiState = MutableStateFlow(ConversationUiState())
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
+    private val _audioTelemetry = MutableStateFlow(AudioTelemetryUi())
+    val audioTelemetry: StateFlow<AudioTelemetryUi> = _audioTelemetry.asStateFlow()
+    private val _wakeReconcileEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    /**
+     * Emits a reason whenever a conversation/turn stops, times out, fails, or releases audio
+     * resources so FridayAssistantService unconditionally reconciles back to WAKE_STANDBY
+     * without relying on UI state diffs (prevents distinctUntilChanged deadlocks).
+     */
+    val wakeReconcileEvents: SharedFlow<String> = _wakeReconcileEvents.asSharedFlow()
     val engineSnapshot: StateFlow<VoiceEngineSnapshot> = stateMachine.snapshot
     val activeTask: StateFlow<AgentTask?> = conversationOrchestrator.activeTask
     val lastRouteDecision: StateFlow<IntentRouteDecision?> = conversationOrchestrator.lastRouteDecision
@@ -291,6 +312,7 @@ class VoiceConversationController @Inject constructor(
     private val conversationActive = AtomicBoolean(false)
     private var conversationListenJob: Job? = null
     private var conversationWindowStartedAtMs = AtomicLong(0L)
+    private var lastUiRmsPublishMs = 0L
 
     @Volatile
     private var activeGateDeferred: CompletableDeferred<GateDecision>? = null
@@ -307,6 +329,22 @@ class VoiceConversationController @Inject constructor(
     init {
         audioRoutingMonitor.start()
         observeAudioRouteEvents()
+        scope.launch {
+            var previous: Boolean? = null
+            settingsRepository.settings.collect { settings ->
+                // Clear active sessions/transcripts when transitioning INTO private mode (D-17),
+                // without spuriously calling emergencyStopAll() on cold startup when idle.
+                if (previous == false && settings.privateMode) {
+                    conversationOrchestrator.emergencyStopAll("Privacy mode enabled")
+                    endSession()
+                    conversationOrchestrator.clearPrivateContext()
+                    clearTranscript()
+                } else if (previous == true && !settings.privateMode) {
+                    conversationOrchestrator.clearPrivateContext()
+                }
+                previous = settings.privateMode
+            }
+        }
     }
 
     private fun settingsRepositoryCompat() = object : SessionCoordinator.SettingsRepositoryCompat {
@@ -340,6 +378,7 @@ class VoiceConversationController @Inject constructor(
                                 state
                             }
                         }
+                        emitWakeReconcile("TELEPHONY_ENDED")
                     }
                     is AudioRouteEvent.HeadsetChanged -> {
                         if (_uiState.value.isSessionActive &&
@@ -357,11 +396,29 @@ class VoiceConversationController @Inject constructor(
                                     }
                                 )
                             }
+                        } else {
+                            // Re-evaluate wake capture route after Bluetooth/headset hot-swap.
+                            emitWakeReconcile("HEADSET_CHANGED:${event.connected}")
                         }
                     }
                 }
             }
         }
+    }
+
+    fun isWakeStandbyReady(): Boolean {
+        val state = _uiState.value
+        val holdsLiveSessionMic = state.isSessionActive && state.activeProviderType?.isRestTextProvider != true
+        return !conversationActive.get() &&
+            state.voiceState == VoiceState.IDLE &&
+            !state.isPushToTalkActive &&
+            state.pendingConfirmation == null &&
+            !holdsLiveSessionMic
+    }
+
+    private fun emitWakeReconcile(reason: String) {
+        SafeLog.d(TAG, "[LIFECYCLE] wakeReconcile($reason) ready=${isWakeStandbyReady()}")
+        _wakeReconcileEvents.tryEmit(reason)
     }
 
     fun hasRecordAudioPermission(): Boolean = speechInputEngine.hasRecordAudioPermission()
@@ -393,7 +450,7 @@ class VoiceConversationController @Inject constructor(
         _uiState.update { it.copy(isConversationActive = true) }
         conversationListenJob = scope.launch {
             while (isActive && conversationActive.get()) {
-                delay(200L)
+                delay(350L)
                 val settings = runCatching { settingsRepository.settings.first() }.getOrNull()
                 if (settings != null && !settings.persistentConversationEnabled) {
                     stopConversationListening()
@@ -410,7 +467,7 @@ class VoiceConversationController @Inject constructor(
                     state.pendingConfirmation == null && asrJob?.isActive != true &&
                     !speechOutputEngine.isTtsSpeaking && idleElapsed > windowMs
                 ) {
-                    stopConversationListening()
+                    stopConversationListening("CONVERSATION_TIMEOUT")
                     _uiState.update { it.copy(statusNote = "Conversation paused after inactivity") }
                     break
                 }
@@ -436,11 +493,14 @@ class VoiceConversationController @Inject constructor(
         }
     }
 
-    private fun stopConversationListening() {
-        conversationActive.set(false)
+    private fun stopConversationListening(reason: String = "CONVERSATION_STOPPED") {
+        val wasActive = conversationActive.getAndSet(false)
         conversationListenJob?.cancel()
         conversationListenJob = null
         _uiState.update { it.copy(isConversationActive = false) }
+        if (wasActive) {
+            emitWakeReconcile(reason)
+        }
     }
 
     suspend fun startPushToTalk(asTapToTalk: Boolean = false) {
@@ -715,6 +775,14 @@ class VoiceConversationController @Inject constructor(
             isFinal = true,
             replaceStreaming = fromVoice
         )
+        val automationSettings = settingsRepository.settings.first()
+        if (!automationSettings.privateMode && !automationSettings.automationsSuspended && automationVoiceGateway.dispatch(clean)) {
+            val notice = "Your routine is queued. Open Automations to check its status."
+            appendOrUpdateTranscript(isUser = false, delta = notice, isFinal = true, replaceStreaming = false)
+            transitionStage(VoiceStage.STANDBY, reason = "Automation phrase matched")
+            _uiState.update { it.copy(voiceState = VoiceState.IDLE, statusNote = "Routine queued") }
+            return
+        }
         endOfSpeechElapsedMs.set(SystemClock.elapsedRealtime())
         firstResponseRecorded.set(false)
 
@@ -867,7 +935,16 @@ class VoiceConversationController @Inject constructor(
     }
 
     suspend fun interrupt() {
-        stopConversationListening()
+        val holdsLiveSessionMic = _uiState.value.isSessionActive &&
+            _uiState.value.activeProviderType?.isRestTextProvider != true
+        SafeLog.i(
+            TAG,
+            "[LIFECYCLE] interrupt() / stopConversation (holdsLiveSessionMic=$holdsLiveSessionMic, " +
+                "voiceState=${_uiState.value.voiceState}, convActive=${conversationActive.get()})"
+        )
+        conversationActive.set(false)
+        conversationListenJob?.cancel()
+        conversationListenJob = null
         asrTurnSeq.incrementAndGet()
         activeGateDeferred?.complete(GateDecision.Rejected("Interrupted"))
         val prevAsr = asrJob
@@ -880,21 +957,49 @@ class VoiceConversationController @Inject constructor(
             runCatching { prevAsr?.cancelAndJoin() }
         }
         interruptPlaybackInternal(notifyProvider = true)
-        transitionStage(VoiceStage.STANDBY, reason = "Interrupted")
-        _uiState.update {
-            it.copy(
-                voiceState = VoiceState.IDLE,
-                isPushToTalkActive = false,
-                pendingConfirmation = null,
-                inputLevelDbfs = -90f,
-                statusNote = "Interrupted"
-            )
+        if (holdsLiveSessionMic) {
+            // Stopping a conversation must immediately release full-duplex mic capture and
+            // communication mode instead of leaving holdsSessionMic=true for up to 90s.
+            val note = sessionCoordinator.endSession("Conversation stopped")
+            transitionStage(VoiceStage.STANDBY, reason = "Conversation stopped")
+            _uiState.update {
+                it.copy(
+                    isSessionActive = false,
+                    isConversationActive = false,
+                    isPushToTalkActive = false,
+                    voiceState = VoiceState.IDLE,
+                    pendingConfirmation = null,
+                    activeProviderName = null,
+                    activeProviderModel = null,
+                    activeProviderType = null,
+                    inputLevelDbfs = -90f,
+                    isClientSilenced = false,
+                    aecActive = false,
+                    statusNote = note
+                )
+            }
+        } else {
+            transitionStage(VoiceStage.STANDBY, reason = "Interrupted")
+            _uiState.update {
+                it.copy(
+                    isConversationActive = false,
+                    voiceState = VoiceState.IDLE,
+                    isPushToTalkActive = false,
+                    pendingConfirmation = null,
+                    inputLevelDbfs = -90f,
+                    statusNote = "Interrupted"
+                )
+            }
+            scheduleIdleDisconnectIfNeeded()
         }
-        scheduleIdleDisconnectIfNeeded()
+        emitWakeReconcile("MANUAL_STOP")
     }
 
     suspend fun endSession() {
-        stopConversationListening()
+        SafeLog.i(TAG, "[LIFECYCLE] endSession()")
+        conversationActive.set(false)
+        conversationListenJob?.cancel()
+        conversationListenJob = null
         asrTurnSeq.incrementAndGet()
         activeGateDeferred?.complete(GateDecision.Rejected("Session ended"))
         val prevAsr = asrJob
@@ -910,6 +1015,7 @@ class VoiceConversationController @Inject constructor(
         _uiState.update {
             it.copy(
                 isSessionActive = false,
+                isConversationActive = false,
                 isPushToTalkActive = false,
                 voiceState = VoiceState.IDLE,
                 pendingConfirmation = null,
@@ -922,6 +1028,7 @@ class VoiceConversationController @Inject constructor(
                 statusNote = note
             )
         }
+        emitWakeReconcile("SESSION_ENDED")
     }
 
     fun dismissErrorBanner() {
@@ -953,9 +1060,9 @@ class VoiceConversationController @Inject constructor(
                     errorBanner = "No enabled AI provider found. Enable or add a provider in Settings."
                 )
             }
+            emitWakeReconcile("NO_PROVIDER")
             return false
         }
-        wakeCoordinator.stopSilently()
 
         return sessionCoordinator.ensureConnected(
             scope = scope,
@@ -990,6 +1097,7 @@ class VoiceConversationController @Inject constructor(
                     transitionStage(VoiceStage.STANDBY, reason = "Audio playback completed")
                     _uiState.update { it.copy(voiceState = VoiceState.IDLE, statusNote = "Ready") }
                     scheduleIdleDisconnectIfNeeded()
+                    emitWakeReconcile("PCM_DRAINED")
                 }
             },
             onTtsSpeakingStopped = {
@@ -1001,6 +1109,7 @@ class VoiceConversationController @Inject constructor(
                     transitionStage(VoiceStage.STANDBY, reason = "TTS playback completed")
                     _uiState.update { it.copy(voiceState = VoiceState.IDLE, statusNote = "Ready") }
                     scheduleIdleDisconnectIfNeeded()
+                    emitWakeReconcile("TTS_COMPLETED")
                 }
             },
             onSessionEnded = { err ->
@@ -1020,6 +1129,7 @@ class VoiceConversationController @Inject constructor(
                         errorBanner = err ?: it.errorBanner
                     )
                 }
+                emitWakeReconcile(if (err != null) "SESSION_ERROR" else "SESSION_CLOSED")
             }
         )
     }
@@ -1059,13 +1169,7 @@ class VoiceConversationController @Inject constructor(
                 }
             },
             onLevelTelemetry = { rms, floor, snr ->
-                _uiState.update {
-                    it.copy(
-                        inputLevelDbfs = rms,
-                        noiseFloorDbfs = floor,
-                        snrDb = snr
-                    )
-                }
+                publishAudioTelemetry(rms, floor, snr)
             },
             onRecordingTelemetry = { silenced, dev ->
                 _uiState.update {
@@ -1293,6 +1397,7 @@ class VoiceConversationController @Inject constructor(
                     preRollPcm16 = preRollPcm16,
                     stripWakePrefix = stripWakePrefix,
                     expectedWakePhrase = settings.wakePhrase,
+                    offlineOnly = settings.privateMode,
                     onPartialResult = { partial ->
                         if (asrTurnSeq.get() == seq) {
                             appendOrUpdateTranscript(
@@ -1305,7 +1410,11 @@ class VoiceConversationController @Inject constructor(
                     },
                     onRmsChangedDb = { rmsDb ->
                         if (asrTurnSeq.get() == seq) {
-                            _uiState.update { it.copy(inputLevelDbfs = rmsDb.coerceIn(-90f, 0f)) }
+                            publishAudioTelemetry(
+                                rms = rmsDb.coerceIn(-90f, 0f),
+                                floor = _audioTelemetry.value.noiseFloorDbfs,
+                                snr = _audioTelemetry.value.snrDb
+                            )
                         }
                     },
                     onReadyForSpeech = {
@@ -1329,13 +1438,22 @@ class VoiceConversationController @Inject constructor(
                     },
                     onCaptureTelemetry = { telemetry ->
                         if (asrTurnSeq.get() == seq) {
-                            _uiState.update { state ->
-                                state.copy(
-                                    isClientSilenced = telemetry.isClientSilenced,
-                                    activeAudioDevice = telemetry.activeAudioDevice ?: state.activeAudioDevice,
-                                    noiseFloorDbfs = telemetry.noiseFloorDbfs,
-                                    snrDb = telemetry.snrDb
-                                )
+                            _audioTelemetry.value = _audioTelemetry.value.copy(
+                                noiseFloorDbfs = telemetry.noiseFloorDbfs,
+                                snrDb = telemetry.snrDb
+                            )
+                            val prev = _uiState.value
+                            if (prev.isClientSilenced != telemetry.isClientSilenced ||
+                                (telemetry.activeAudioDevice != null && telemetry.activeAudioDevice != prev.activeAudioDevice)
+                            ) {
+                                _uiState.update { state ->
+                                    state.copy(
+                                        isClientSilenced = telemetry.isClientSilenced,
+                                        activeAudioDevice = telemetry.activeAudioDevice ?: state.activeAudioDevice,
+                                        noiseFloorDbfs = telemetry.noiseFloorDbfs,
+                                        snrDb = telemetry.snrDb
+                                    )
+                                }
                             }
                         }
                     }
@@ -1343,6 +1461,7 @@ class VoiceConversationController @Inject constructor(
             }
             if (asrTurnSeq.get() != seq) return@launch
             pttPromotedToTap.set(false)
+            _audioTelemetry.value = _audioTelemetry.value.copy(inputLevelDbfs = -90f)
             _uiState.update { it.copy(isPushToTalkActive = false, inputLevelDbfs = -90f) }
 
             val finalText = outcome.text?.trim().orEmpty()
@@ -1354,10 +1473,22 @@ class VoiceConversationController @Inject constructor(
                     triggerSource = triggerSource,
                     asrUsedOnDevice = outcome.usedOnDevice
                 )
+            } else if (!isSilenceOnlyAsrOutcome(outcome)) {
+                // Never swallow real recognition/permission/network/model errors during conversation (D-09).
+                stopConversationListening("ASR_ERROR")
+                transitionStage(VoiceStage.STANDBY, reason = "ASR error")
+                _uiState.update {
+                    it.copy(
+                        voiceState = VoiceState.IDLE,
+                        errorBanner = outcome.errorMessage ?: "Speech recognition failed",
+                        statusNote = "Ready"
+                    )
+                }
+                emitWakeReconcile("ASR_ERROR")
             } else {
                 val silentCount = contextTracker.recordSilentTurn()
                 if (conversationActive.get() && silentCount >= MAX_SILENT_CONVERSATION_TURNS) {
-                    stopConversationListening()
+                    stopConversationListening("SILENT_TIMEOUT")
                     transitionStage(VoiceStage.STANDBY, reason = "Silent conversation timeout")
                     _uiState.update {
                         it.copy(
@@ -1366,6 +1497,7 @@ class VoiceConversationController @Inject constructor(
                             statusNote = "Ready"
                         )
                     }
+                    emitWakeReconcile("SILENT_TIMEOUT")
                 } else {
                     transitionStage(VoiceStage.STANDBY, reason = "ASR empty")
                     _uiState.update {
@@ -1374,6 +1506,9 @@ class VoiceConversationController @Inject constructor(
                             errorBanner = if (conversationActive.get()) null else outcome.errorMessage,
                             statusNote = if (conversationActive.get()) "Conversation active — listening again" else "Ready"
                         )
+                    }
+                    if (!conversationActive.get()) {
+                        emitWakeReconcile("ASR_EMPTY")
                     }
                 }
                 if (_uiState.value.isSessionActive) {
@@ -1514,7 +1649,36 @@ class VoiceConversationController @Inject constructor(
             if (speakSummary) {
                 transitionStage(VoiceStage.SPEAKING, reason = "Speaking local action result")
                 _uiState.update { it.copy(voiceState = VoiceState.SPEAKING, statusNote = "Speaking...") }
-                speechOutputEngine.speakSingleAndAwait(execReport.spokenSummary, settings)
+                var bargedIn = false
+                val bargeInJob = if (hasRecordAudioPermission() && !_uiState.value.isSessionActive) {
+                    scope.launch {
+                        speechInputEngine.monitorLocalTtsBargeIn(
+                            isTtsSpeaking = { speechOutputEngine.isTtsSpeaking },
+                            playbackStartedElapsedMs = { speechOutputEngine.activePlaybackStartedElapsedMs() },
+                            onBargeInTriggered = {
+                                bargedIn = true
+                                ttsSpeechEngine.stop()
+                            }
+                        )
+                    }
+                } else null
+                try {
+                    speechOutputEngine.speakSingleAndAwait(execReport.spokenSummary, settings)
+                } finally {
+                    bargeInJob?.cancel()
+                }
+                if (bargedIn) {
+                    transitionStage(VoiceStage.INTERRUPTING, reason = "Local TTS barge-in")
+                    _uiState.update {
+                        it.copy(
+                            voiceState = VoiceState.IDLE,
+                            pendingConfirmation = null,
+                            statusNote = "Interrupted — listening..."
+                        )
+                    }
+                    keepConversationListening()
+                    return@withLock execReport
+                }
             }
             transitionStage(VoiceStage.STANDBY, reason = "Local task complete (${execReport.task.status})")
             _uiState.update {
@@ -1953,6 +2117,19 @@ class VoiceConversationController @Inject constructor(
         )
     }
 
+    private fun publishAudioTelemetry(rms: Float, floor: Float, snr: Float) {
+        _audioTelemetry.value = AudioTelemetryUi(
+            inputLevelDbfs = rms,
+            noiseFloorDbfs = floor,
+            snrDb = snr
+        )
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUiRmsPublishMs >= 250L) {
+            lastUiRmsPublishMs = now
+            _uiState.update { it.copy(inputLevelDbfs = rms, noiseFloorDbfs = floor, snrDb = snr) }
+        }
+    }
+
     internal enum class PttReleaseAction {
         IGNORE_NOT_ACTIVE,
         PROMOTE_TO_TAP_TO_TALK,
@@ -1968,15 +2145,20 @@ class VoiceConversationController @Inject constructor(
         private val STOP_PHRASES = setOf(
             "stop",
             "stop friday",
+            "stop atomic",
             "end conversation",
             "end the conversation",
             "stop conversation",
             "goodbye",
             "bye friday",
+            "bye atomic",
             "hey friday stop",
+            "hey atomic stop",
             "friday stop",
+            "atomic stop",
             "cancel",
             "cancel friday",
+            "cancel atomic",
             "stop listening",
             "stop talking",
             "quiet",
@@ -1998,6 +2180,16 @@ class VoiceConversationController @Inject constructor(
             explicitTapDone -> PttReleaseAction.FINISH_ASR_TURN
             heldDurationMs < QUICK_TAP_PROMOTE_MS && !hasHeardSpeech -> PttReleaseAction.PROMOTE_TO_TAP_TO_TALK
             else -> PttReleaseAction.FINISH_ASR_TURN
+        }
+
+        internal fun isSilenceOnlyAsrOutcome(outcome: AsrRecognitionOutcome): Boolean {
+            if (!outcome.text.isNullOrBlank()) return false
+            val code = outcome.errorCode
+            if (code == android.speech.SpeechRecognizer.ERROR_NO_MATCH ||
+                code == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            ) return true
+            val msg = outcome.errorMessage?.lowercase()?.trim().orEmpty()
+            return msg.isEmpty() || msg == "didn't catch any speech" || msg == "no speech detected"
         }
 
         fun isStopCommand(phrase: String): Boolean {

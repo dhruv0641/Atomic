@@ -187,22 +187,23 @@ class SocialMessageTool @Inject constructor(
             )
 
         return try {
-            if (!phoneNumber.isNullOrBlank()) {
+            val launchOutcome = if (!phoneNumber.isNullOrBlank()) {
                 val digits = phoneNumber.replace(Regex("[^0-9+]"), "").removePrefix("+")
                 val uri = Uri.parse("https://wa.me/$digits?text=${Uri.encode(message)}")
                 val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                     setPackage(waPackage)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(intent)
+                ActivityLaunchHelper.launch(context, "WhatsApp message to ${label ?: "contact"}", waPackage, intent, 4217)
             } else {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, message)
                     setPackage(waPackage)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(intent)
+                ActivityLaunchHelper.launch(context, "WhatsApp draft", waPackage, intent, 4217)
+            }
+            if (!launchOutcome.succeeded) {
+                return launchOutcome.toToolResult(mapOf("platform" to "whatsapp"))
             }
 
             // Optional hands-free Send tap ONLY if user explicitly allowlisted WhatsApp AND Accessibility is active
@@ -274,24 +275,34 @@ class SocialMessageTool @Inject constructor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val canHandleShare = shareIntent.resolveActivity(context.packageManager) != null
-            if (canHandleShare) {
-                context.startActivity(shareIntent)
+            val targetIntent = if (canHandleShare) {
+                shareIntent
             } else {
-                val launch = context.packageManager.getLaunchIntentForPackage(targetPkg)
-                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.packageManager.getLaunchIntentForPackage(targetPkg)
                     ?: error("No launch intent for $targetPkg")
-                context.startActivity(launch)
             }
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("platform", platformLabel.lowercase())
-                    put("package", targetPkg)
-                    put("draftOpened", true)
-                }.toString(),
-                spokenSummary = "Opened $platformLabel draft with your text. Review and tap post or send."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = "$platformLabel draft",
+                packageName = targetPkg,
+                intent = targetIntent,
+                notificationId = 4218
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("platform", platformLabel.lowercase())
+                        put("package", targetPkg)
+                        put("draftOpened", true)
+                    }.toString(),
+                    spokenSummary = "Opened $platformLabel draft with your text. Review and tap post or send."
+                )
+            } else {
+                outcome.toToolResult(mapOf("platform" to platformLabel.lowercase(), "package" to targetPkg))
+            }
         } catch (t: Throwable) {
             SafeLog.e(TAG, "$platformLabel draft failed", t)
             ToolExecutionResult(

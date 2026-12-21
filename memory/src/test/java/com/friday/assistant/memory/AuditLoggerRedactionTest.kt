@@ -37,6 +37,10 @@ class AuditLoggerRedactionTest {
             )
         )
 
+        val privateLogger = AuditLoggerImpl(fakeDao) { true }
+        listOf("PROVIDERS", "TOOLS", "MEMORY", "VOICE", "SECURITY", "PLUGINS").forEach {
+            privateLogger.log(AuditEvent(category = it, action = "PRIVATE", summary = "Never persist", riskLevel = RiskLevel.LOW, outcome = "SUCCESS"))
+        }
         val stored = inserted.first().single()
         assertFalse(stored.summary.contains("AIzaSySecret1234567890"))
         assertFalse(stored.summary.contains("BidiGenerateContent"))

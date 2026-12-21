@@ -145,16 +145,27 @@ class ContactsTool @Inject constructor(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
-            context.startActivity(intent)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("openedEditor", true)
-                    if (name != null) put("name", name)
-                }.toString(),
-                spokenSummary = "Opened Contacts editor${name?.let { " for $it" } ?: ""}. Review and save to confirm."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = "Contacts editor${name?.let { " for $it" } ?: ""}",
+                packageName = null,
+                intent = intent,
+                notificationId = 4208
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("openedEditor", true)
+                        if (name != null) put("name", name)
+                    }.toString(),
+                    spokenSummary = "Opened Contacts editor${name?.let { " for $it" } ?: ""}. Review and save to confirm."
+                )
+            } else {
+                outcome.toToolResult()
+            }
         } catch (t: Throwable) {
             ToolExecutionResult(
                 success = false,

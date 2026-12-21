@@ -10,6 +10,7 @@ import com.friday.assistant.system.AccessibilityBridgeSnapshot
 import com.friday.assistant.system.AccessibilityBridgeState
 import com.friday.assistant.system.FridayAssistantService
 import com.friday.assistant.system.OxygenOsGuideHelper
+import com.friday.assistant.voice.AudioTelemetryUi
 import com.friday.assistant.voice.ConversationUiState
 import com.friday.assistant.voice.VoiceConversationController
 import com.friday.assistant.voice.VoiceEngineSnapshot
@@ -35,10 +36,21 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     val conversationState: StateFlow<ConversationUiState> = voiceController.uiState
+    val audioTelemetry: StateFlow<AudioTelemetryUi> = voiceController.audioTelemetry
     val engineSnapshot: StateFlow<VoiceEngineSnapshot> = voiceController.engineSnapshot
     val wakeState: StateFlow<WakeRuntimeSnapshot> = wakeRuntimeRegistry.state
     val wakeDiagnostics: StateFlow<WakeCaptureDiagnostics> = wakeWordEngine.diagnostics
     val accessibilityState: StateFlow<AccessibilityBridgeSnapshot> = accessibilityBridgeState.state
+
+    fun openVision() {
+        context.startActivity(Intent(context, com.friday.assistant.ui.vision.VisionActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun openAutomations() {
+        context.startActivity(Intent(context, com.friday.assistant.ui.automations.AutomationsActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 
     fun syncWakeServiceIfEnabled() {
         viewModelScope.launch {

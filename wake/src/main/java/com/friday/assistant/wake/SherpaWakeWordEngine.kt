@@ -105,7 +105,7 @@ object PcmAudioMath {
 
     fun sensitivityToThreshold(sensitivity: Float): Float {
         val clamped = sensitivity.coerceIn(0f, 1f)
-        return (0.45f - clamped * 0.35f).coerceIn(0.10f, 0.45f)
+        return (0.42f - clamped * 0.34f).coerceIn(0.08f, 0.42f)
     }
 
     fun percentile(values: List<Long>, p: Double): Long {
@@ -165,6 +165,7 @@ class SherpaWakeWordEngine @Inject constructor(
             val threshold = PcmAudioMath.sensitivityToThreshold(sensitivity)
             val keywords = WakeKeywords.phonemes(keyword)
             if (captureJob?.isActive == true && activeKeywords == keywords &&
+                activeLeaseId != null && audioSessionManager.isLeaseActive(activeLeaseId!!) &&
                 _diagnostics.value.keywordsThreshold == threshold && _diagnostics.value.numThreads == threads
             ) return
             stopActiveCaptureLocked()
@@ -242,7 +243,7 @@ class SherpaWakeWordEngine @Inject constructor(
 
     fun createSpotter(
         keywordsThreshold: Float = 0.25f,
-        keywordsScore: Float = 1.5f,
+        keywordsScore: Float = LIVE_KEYWORDS_SCORE,
         numThreads: Int = 1
     ): KeywordSpotter {
         val transducer = OnlineTransducerModelConfig(
@@ -465,6 +466,9 @@ class SherpaWakeWordEngine @Inject constructor(
             var framesProcessed = 0L
             var clippedTotal = 0L
             var lastDetectMs = 0L
+            // Re-apply on the actual loop thread after suspension points so OxygenOS OGuard
+            // does not migrate audio decode onto throttled efficiency cores when backgrounded.
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
 
             while (currentCoroutineContext().isActive && !stopRequested) {
                 if (SystemClock.elapsedRealtime() >= renewWakeLockAt) {
@@ -529,6 +533,16 @@ class SherpaWakeWordEngine @Inject constructor(
                         decodeP50Us = PcmAudioMath.percentile(timingsSnapshot, 0.50),
                         decodeP95Us = PcmAudioMath.percentile(timingsSnapshot, 0.95)
                     )
+                    if (framesProcessed % 150L == 0L) {
+                        val d = _diagnostics.value
+                        SafeLog.d(
+                            TAG,
+                            "KWS phrase='$rawPhrase' frames=$framesProcessed rms=${"%.1f".format(d.rmsDbfs)}dB " +
+                                "floor=${"%.1f".format(d.noiseFloorDbfs)}dB snr=${"%.1f".format(d.snrDb)}dB " +
+                                "gain=${"%.2f".format(d.appliedGain)}x thr=${"%.3f".format(d.keywordsThreshold)} " +
+                                "score=${"%.1f".format(LIVE_KEYWORDS_SCORE)} p95=${d.decodeP95Us}us silenced=${d.isClientSilenced}"
+                        )
+                    }
                 }
             }
         } catch (ce: CancellationException) {
@@ -540,6 +554,10 @@ class SherpaWakeWordEngine @Inject constructor(
                 lastError = t.message ?: t::class.simpleName
             )
         } finally {
+            SafeLog.i(
+                TAG,
+                "[LIFECYCLE] Wake capture exiting (leaseId=$leaseId, stopRequested=$stopRequested)"
+            )
             activeAudioRecord = null
             recordingCallback?.let { cb ->
                 runCatching { audioRecord?.unregisterAudioRecordingCallback(cb) }
@@ -570,6 +588,7 @@ class SherpaWakeWordEngine @Inject constructor(
         private const val SHUTDOWN_JOIN_TIMEOUT_MS = 1_500L
         private const val MIN_PREROLL_SAMPLES = 4_800 // 300 ms @ 16 kHz
         private const val MAX_PREROLL_SAMPLES = 12_000 // 750 ms @ 16 kHz
+        private const val LIVE_KEYWORDS_SCORE = 2.2f // Boosted for 1m far-field wake recall
         private const val ZH_EN_DIR = "sherpa/kws-zh-en"
     }
 }

@@ -2,8 +2,12 @@ package com.friday.assistant.system
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.friday.assistant.automation.AppCompatibilityMatrix
@@ -15,6 +19,9 @@ import com.friday.assistant.automation.UiBounds
 import com.friday.assistant.automation.UiNodeSummary
 import com.friday.assistant.core.logging.SafeLog
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridge {
 
@@ -27,9 +34,10 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = this
         engine.attachBridge(this)
         bridgeState.onConnected()
-        SafeLog.i(TAG, "FridayAccessibilityService connected (allowlist-only)")
+        SafeLog.i(TAG, "FridayAccessibilityService connected (allowlist-only, canTakeScreenshot=true)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -55,6 +63,7 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (activeInstance === this) activeInstance = null
         engine.detachBridge()
         bridgeState.onDisconnected()
         SafeLog.w(TAG, "FridayAccessibilityService unbound")
@@ -62,9 +71,120 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         engine.detachBridge()
         bridgeState.onDisconnected()
         super.onDestroy()
+    }
+
+    sealed interface AccessibilityCaptureResult {
+        data class Success(val bitmap: Bitmap, val width: Int, val height: Int, val elapsedMs: Long) : AccessibilityCaptureResult
+        data class Failure(val errorCode: Int, val userMessage: String) : AccessibilityCaptureResult
+    }
+
+    /**
+     * In-memory single-frame screenshot via AccessibilityService.takeScreenshot() (API 30+).
+     * Never writes to disk; recycles hardware wrapper and cancelled/timed-out bitmaps immediately.
+     */
+    suspend fun takeScreenshotBitmap(timeoutMs: Long = 5_000L): AccessibilityCaptureResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return AccessibilityCaptureResult.Failure(
+                errorCode = -1,
+                userMessage = "Direct accessibility screenshots require Android 11 or newer."
+            )
+        }
+        val startedAtMs = SystemClock.elapsedRealtime()
+        SafeLog.i(TAG, "takeScreenshot requested (display=DEFAULT_DISPLAY, timeoutMs=$timeoutMs)")
+        val result = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<AccessibilityCaptureResult> { cont ->
+                cont.invokeOnCancellation {
+                    SafeLog.w(TAG, "takeScreenshot coroutine cancelled before completion")
+                }
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val colorSpace = screenshot.colorSpace
+                            var wrapped: Bitmap? = null
+                            var softwareCopy: Bitmap? = null
+                            try {
+                                wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                                if (wrapped == null) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            AccessibilityCaptureResult.Failure(
+                                                ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR,
+                                                "Could not decode the captured frame."
+                                            )
+                                        )
+                                    }
+                                    return
+                                }
+                                softwareCopy = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+                                if (softwareCopy == null) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            AccessibilityCaptureResult.Failure(
+                                                ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR,
+                                                "Out of memory while copying captured frame."
+                                            )
+                                        )
+                                    }
+                                    return
+                                }
+                                val elapsed = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(1L)
+                                if (cont.isActive) {
+                                    SafeLog.i(TAG, "takeScreenshot success (${softwareCopy.width}x${softwareCopy.height} in ${elapsed}ms)")
+                                    val resultBitmap = softwareCopy
+                                    softwareCopy = null // ownership transferred to caller
+                                    cont.resume(
+                                        AccessibilityCaptureResult.Success(
+                                            bitmap = resultBitmap,
+                                            width = resultBitmap.width,
+                                            height = resultBitmap.height,
+                                            elapsedMs = elapsed
+                                        )
+                                    )
+                                } else {
+                                    SafeLog.w(TAG, "takeScreenshot completed after cancellation; recycling bitmap")
+                                }
+                            } catch (t: Throwable) {
+                                SafeLog.e(TAG, "takeScreenshot processing error", t)
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        AccessibilityCaptureResult.Failure(
+                                            ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR,
+                                            "Failed to process captured screen: ${t.message ?: "unknown error"}."
+                                        )
+                                    )
+                                }
+                            } finally {
+                                runCatching { softwareCopy?.recycle() }
+                                runCatching { wrapped?.recycle() }
+                                runCatching { hwBuffer.close() }
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            val msg = mapScreenshotError(errorCode)
+                            SafeLog.w(TAG, "takeScreenshot failed errorCode=$errorCode ($msg)")
+                            if (cont.isActive) {
+                                cont.resume(AccessibilityCaptureResult.Failure(errorCode, msg))
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        return result ?: run {
+            SafeLog.w(TAG, "takeScreenshot timed out after ${timeoutMs}ms")
+            AccessibilityCaptureResult.Failure(
+                errorCode = ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR,
+                userMessage = "Screen capture timed out. Please try again."
+            )
+        }
     }
 
     override fun currentForegroundPackage(): String? =
@@ -243,5 +363,26 @@ class FridayAccessibilityService : AccessibilityService(), ScreenAutomationBridg
 
     companion object {
         private const val TAG = "FridayA11yService"
+
+        @Volatile
+        var activeInstance: FridayAccessibilityService? = null
+            private set
+
+        fun mapScreenshotError(errorCode: Int): String = when (errorCode) {
+            ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT ->
+                "Please wait a moment before taking another screenshot."
+            ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ->
+                "This screen is protected (banking, DRM, or password) and cannot be captured."
+            ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS ->
+                "Enable Friday Screen Control in Android Accessibility Settings to capture the screen."
+            ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY ->
+                "The display is unavailable for screen capture right now."
+            ERROR_TAKE_SCREENSHOT_INVALID_WINDOW ->
+                "The active window could not be captured."
+            ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR ->
+                "Android encountered an internal error while capturing the screen."
+            else ->
+                "Screen capture failed (error code $errorCode)."
+        }
     }
 }

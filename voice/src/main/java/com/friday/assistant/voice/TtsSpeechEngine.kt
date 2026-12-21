@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import com.friday.assistant.settings.SettingsRepository
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -41,7 +43,8 @@ object PronunciationNormalizer {
 
 @Singleton
 class TtsSpeechEngine @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val settingsRepository: SettingsRepository? = null
 ) {
     private val initMutex = Mutex()
     private var tts: TextToSpeech? = null
@@ -218,6 +221,12 @@ class TtsSpeechEngine @Inject constructor(
                 engine.voices?.firstOrNull { it.name.equals(voiceName, ignoreCase = true) }?.let {
                     runCatching { engine.voice = it }
                 }
+            }
+            if (settingsRepository?.settings?.first()?.privateMode == true) {
+                val offlineVoice = engine.voices?.filter { !it.isNetworkConnectionRequired }
+                    ?.firstOrNull { it.locale.language == targetLocale.language }
+                    ?: return@withContext false
+                if (engine.setVoice(offlineVoice) != TextToSpeech.SUCCESS) return@withContext false
             }
             engine.setSpeechRate(speechRate.coerceIn(0.6f, 1.8f))
             engine.setPitch(pitch.coerceIn(0.65f, 1.5f))

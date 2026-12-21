@@ -10,7 +10,6 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
-import com.friday.assistant.core.logging.SafeLog
 import com.friday.assistant.core.safety.ActionCategory
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.tools.FridayTool
@@ -147,34 +146,29 @@ class ConnectivityTool @Inject constructor(
             spokenSummary = "$label is not available on this device."
         )
 
-        return try {
-            context.startActivity(chosen)
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = label,
+            packageName = null,
+            intent = chosen,
+            notificationId = 4206
+        )
+        return if (outcome.succeeded) {
             ToolExecutionResult(
                 success = true,
                 outputJson = buildJsonObject {
                     put("success", true)
+                    put("status", outcome.status.name)
                     put("openedSettings", label)
                     put("action", chosen.action ?: primaryAction)
                 }.toString(),
                 spokenSummary = "Opened $label. Adjust the toggle there to finish."
             )
-        } catch (t: Throwable) {
-            SafeLog.w(TAG, "Failed opening $label: ${t.message}")
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "Unable to open settings")
-                }.toString(),
-                spokenSummary = "Could not open $label."
-            )
+        } else {
+            outcome.toToolResult(mapOf("action" to (chosen.action ?: primaryAction)))
         }
     }
 
     override suspend fun verify(result: ToolExecutionResult): ToolVerificationResult =
         ToolVerificationResult(result.success, result.spokenSummary)
-
-    companion object {
-        private const val TAG = "ConnectivityTool"
-    }
 }

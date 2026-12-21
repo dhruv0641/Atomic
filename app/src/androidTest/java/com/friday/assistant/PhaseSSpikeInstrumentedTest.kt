@@ -11,6 +11,10 @@ import com.friday.assistant.voice.OnDeviceAsrProbe
 import com.friday.assistant.wake.SherpaSileroVad
 import com.friday.assistant.wake.SherpaWakeWordEngine
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -273,6 +277,63 @@ class PhaseSSpikeInstrumentedTest {
         } finally {
             runCatching { tts?.stop() }
             runCatching { tts?.shutdown() }
+        }
+    }
+
+    /** Opt-in acoustic test: changes media volume temporarily and restores it in finally. */
+    @Test
+    fun liveSpeakerToMicrophoneTriggersWake() = runBlocking {
+        org.junit.Assume.assumeTrue(
+            "Pass -e acousticWake true to play diagnostic speech",
+            androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("acousticWake") == "true"
+        )
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val previousVolume = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        val wake = SherpaWakeWordEngine(context)
+        val hits = java.util.concurrent.atomic.AtomicInteger()
+        var peakRms = -90f
+        var tts: TextToSpeech? = null
+        val collector = launch { wake.detections.collect { hits.incrementAndGet() } }
+        val metrics = launch {
+            wake.diagnostics.collect { peakRms = maxOf(peakRms, it.rmsDbfs) }
+        }
+        try {
+            val ready = withTimeout(10_000L) {
+                suspendCancellableCoroutine { cont ->
+                    tts = TextToSpeech(context) { status ->
+                        if (cont.isActive) cont.resume(status == TextToSpeech.SUCCESS)
+                    }
+                }
+            }
+            assertTrue("TTS unavailable", ready)
+            tts!!.language = Locale.forLanguageTag("en-IN")
+            tts!!.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()
+            )
+            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC,
+                (audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) * 0.65f).toInt().coerceAtLeast(1), 0)
+            wake.start("Hey Friday", 0.83f)
+            withTimeout(15_000L) {
+                while (wake.diagnostics.value.framesProcessed < 20L) {
+                    wake.diagnostics.value.lastError?.let { error("Wake capture failed: $it") }
+                    delay(50L)
+                }
+            }
+            repeat(3) { attempt ->
+                tts!!.speak("Hey Friday", TextToSpeech.QUEUE_FLUSH, null, "wake_acoustic_$attempt")
+                delay(3_000L)
+            }
+            SafeLog.i(TAG, "LIVE_WAKE hits=${hits.get()} peakRms=$peakRms diagnostics=${wake.diagnostics.value}")
+            assertTrue("No wake from real microphone; peakRms=$peakRms diagnostics=${wake.diagnostics.value}", hits.get() > 0)
+        } finally {
+            tts?.stop()
+            tts?.shutdown()
+            wake.stop()
+            collector.cancel()
+            metrics.cancel()
+            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, previousVolume, 0)
         }
     }
 

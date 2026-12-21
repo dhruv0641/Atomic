@@ -20,6 +20,10 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven {
+            url = uri("https://jitpack.io")
+            content { includeGroup("cz.adaptech.tesseract4android") }
+        }
+        maven {
             url = uri("${rootDir}/third_party/m2")
         }
     }

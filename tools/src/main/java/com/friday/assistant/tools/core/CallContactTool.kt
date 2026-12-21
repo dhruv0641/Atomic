@@ -133,15 +133,21 @@ class CallContactTool @Inject constructor(
                 if (telecom != null) {
                     telecom.placeCall(telUri, null)
                 } else {
-                    val callIntent = Intent(Intent.ACTION_CALL, telUri).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(callIntent)
+                    val callIntent = Intent(Intent.ACTION_CALL, telUri)
+                    val outcome = ActivityLaunchHelper.launch(
+                        context = context,
+                        label = "call to $label",
+                        packageName = null,
+                        intent = callIntent,
+                        notificationId = 4212
+                    )
+                    if (!outcome.succeeded) return outcome.toToolResult(mapOf("dialed" to number, "recipient" to label))
                 }
                 ToolExecutionResult(
                     success = true,
                     outputJson = buildJsonObject {
                         put("success", true)
+                        put("status", LaunchStatus.DISPATCHED.name)
                         put("dialed", number)
                         put("recipient", label)
                         put("directCall", true)
@@ -159,15 +165,20 @@ class CallContactTool @Inject constructor(
     }
 
     private fun openDialerFallback(telUri: Uri, label: String, number: String): ToolExecutionResult {
-        return try {
-            val dialIntent = Intent(Intent.ACTION_DIAL, telUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(dialIntent)
+        val dialIntent = Intent(Intent.ACTION_DIAL, telUri)
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = "dialer for $label",
+            packageName = null,
+            intent = dialIntent,
+            notificationId = 4213
+        )
+        return if (outcome.succeeded) {
             ToolExecutionResult(
                 success = true,
                 outputJson = buildJsonObject {
                     put("success", true)
+                    put("status", outcome.status.name)
                     put("dialed", number)
                     put("recipient", label)
                     put("directCall", false)
@@ -176,15 +187,8 @@ class CallContactTool @Inject constructor(
                 }.toString(),
                 spokenSummary = "Phone permission is not granted, so I opened the dialer for $label."
             )
-        } catch (t: Throwable) {
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "Dialer error")
-                }.toString(),
-                spokenSummary = "Could not open dialer for $label."
-            )
+        } else {
+            outcome.toToolResult(mapOf("dialed" to number, "recipient" to label, "directCall" to "false"))
         }
     }
 

@@ -72,7 +72,16 @@ class Phase2ProvidersVoiceInstrumentedTest {
 
     @Before
     fun isolateMicAndWakeServiceBeforeTest(): Unit = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        // Fresh test installations must not depend on a previous manual permission grant.
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            instrumentation.uiAutomation.grantRuntimePermission(
+                context.packageName, android.Manifest.permission.RECORD_AUDIO
+            )
+        }
         val ep = entryPoint()
         val current = ep.settingsRepository().settings.first()
         savedWakeEnabled = current.wakeWordEnabled
@@ -470,24 +479,37 @@ class Phase2ProvidersVoiceInstrumentedTest {
                 val pipe = android.os.ParcelFileDescriptor.createPipe()
                 val readFd = pipe[0]
                 val writeFd = pipe[1]
+                // A recognizer may reject the input without draining it. Blocking writes
+                // then prevent the test coroutine (and its timeout) from ever completing.
+                val flags = android.system.Os.fcntlInt(writeFd.fileDescriptor, android.system.OsConstants.F_GETFL, 0)
+                android.system.Os.fcntlInt(writeFd.fileDescriptor, android.system.OsConstants.F_SETFL,
+                    flags or android.system.OsConstants.O_NONBLOCK)
                 val writerJob = testScope.launch(Dispatchers.IO) {
-                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { out ->
-                        var off = 0
-                        while (off < pcm16k.size) {
-                            val len = minOf(640, pcm16k.size - off)
-                            out.write(pcm16k, off, len)
-                            out.flush()
-                            off += len
-                            delay(20L)
-                        }
-                        val silence = ByteArray(640)
-                        repeat(45) {
-                            out.write(silence)
-                            out.flush()
-                            delay(20L)
+                    suspend fun writeChunk(bytes: ByteArray, start: Int, size: Int) {
+                        var sent = 0
+                        while (sent < size) {
+                            delay(1L) // Cancellation point even when the pipe remains writable.
+                            try {
+                                sent += android.system.Os.write(writeFd.fileDescriptor, bytes, start + sent, size - sent)
+                            } catch (error: android.system.ErrnoException) {
+                                if (error.errno != android.system.OsConstants.EAGAIN) throw error
+                                delay(10L)
+                            }
                         }
                     }
-                    runCatching { readFd.close() }
+                    var off = 0
+                    while (off < pcm16k.size) {
+                        val len = minOf(640, pcm16k.size - off)
+                        writeChunk(pcm16k, off, len)
+                        off += len
+                        delay(20L)
+                    }
+                    val silence = ByteArray(640)
+                    repeat(45) {
+                        writeChunk(silence, 0, silence.size)
+                        delay(20L)
+                    }
+                    writeFd.close() // Signal end of input to recognizers that wait for EOF.
                 }
                 return try {
                     withTimeout(15_000L) {
@@ -498,7 +520,12 @@ class Phase2ProvidersVoiceInstrumentedTest {
                         )
                     }
                 } finally {
-                    writerJob.join()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        writerJob.cancel()
+                        writerJob.join()
+                        runCatching { writeFd.close() }
+                        runCatching { readFd.close() }
+                    }
                 }
             }
 
@@ -610,7 +637,13 @@ class Phase2ProvidersVoiceInstrumentedTest {
                 assertTrue(controller.uiState.value.isSessionActive)
                 assertEquals("Text session must not retain call audio mode", modeBefore, audioManager.mode)
 
-                // Quick press + release (< 450ms) should promote to Tap-to-Talk & clean mic mode
+                // Quick press + release (< 450ms) should promote to Tap-to-Talk & appropriate mic mode
+                val hasBluetoothMic = audioManager.availableCommunicationDevices.any {
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                val expectedAsrMode = if (hasBluetoothMic) AudioManager.MODE_IN_COMMUNICATION else modeBefore
+
                 controller.startPushToTalk()
                 delay(80L)
                 controller.stopPushToTalk(explicitTapDone = false)
@@ -619,26 +652,49 @@ class Phase2ProvidersVoiceInstrumentedTest {
                     controller.uiState.value.isPushToTalkActive
                 )
                 val waitStart = android.os.SystemClock.elapsedRealtime()
-                while (audioManager.mode != modeBefore &&
+                while (audioManager.mode != expectedAsrMode &&
                     android.os.SystemClock.elapsedRealtime() - waitStart < 1_500L
                 ) {
                     delay(20L)
                 }
                 assertEquals(
-                    "AudioManager mode must return to normal while ASR holds mic",
-                    modeBefore,
+                    if (hasBluetoothMic) {
+                        "AudioManager mode must enter communication mode while BT headset ASR holds mic"
+                    } else {
+                        "AudioManager mode must return to normal while ASR holds mic"
+                    },
+                    expectedAsrMode,
                     audioManager.mode
                 )
 
                 controller.stopPushToTalk(explicitTapDone = true)
                 controller.interrupt()
-                delay(250L)
+                val restoreWaitStart = android.os.SystemClock.elapsedRealtime()
+                while (audioManager.mode != modeBefore &&
+                    android.os.SystemClock.elapsedRealtime() - restoreWaitStart < 1_500L
+                ) {
+                    delay(20L)
+                }
                 assertEquals("Ending the first ASR turn must not restore call mode", modeBefore, audioManager.mode)
                 controller.startPushToTalk()
                 delay(80L)
                 controller.stopPushToTalk(explicitTapDone = false)
                 assertTrue("Second mic turn must start", controller.uiState.value.isPushToTalkActive)
-                assertEquals("Second ASR turn must use normal mic mode", modeBefore, audioManager.mode)
+                val secondWaitStart = android.os.SystemClock.elapsedRealtime()
+                while (audioManager.mode != expectedAsrMode &&
+                    android.os.SystemClock.elapsedRealtime() - secondWaitStart < 1_500L
+                ) {
+                    delay(20L)
+                }
+                assertEquals(
+                    if (hasBluetoothMic) {
+                        "Second BT ASR turn must use communication mic mode"
+                    } else {
+                        "Second ASR turn must use normal mic mode"
+                    },
+                    expectedAsrMode,
+                    audioManager.mode
+                )
                 controller.interrupt()
                 controller.endSession()
                 assertEquals(modeBefore, audioManager.mode)

@@ -30,7 +30,7 @@ object SecretRedactor {
     )
 
     private val knownKeyPrefixRegex = Regex(
-        """\b(AIza[0-9A-Za-z_\-]{12,}|sk-(?:proj-|live-|svcacct-)?[0-9A-Za-z_\-]{12,}|ghp_[0-9A-Za-z]{16,})\b"""
+        """\b(AIza[0-9A-Za-z_\-]{12,}|sk-(?:proj-|live-|svcacct-)?[0-9A-Za-z_\-]{12,}|nvapi-[0-9A-Za-z_\-]{12,}|ghp_[0-9A-Za-z]{16,}|xox[abprs]-[0-9A-Za-z_\-]{12,})\b"""
     )
 
     fun redact(input: String, knownSecrets: Collection<String> = emptyList()): String {

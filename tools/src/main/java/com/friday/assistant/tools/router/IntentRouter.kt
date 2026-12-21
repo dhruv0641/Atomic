@@ -1,5 +1,7 @@
 package com.friday.assistant.tools.router
 
+import com.friday.assistant.core.intelligence.LocalIntentDomain
+import com.friday.assistant.core.intelligence.LocalSemanticRouter
 import com.friday.assistant.core.safety.ActionCategory
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.tools.CapabilityRegistry
@@ -242,12 +244,12 @@ class IntentRouter @Inject constructor(
 
         // Natural memory storage phrasing: "note that ...", "keep in mind that ...", "save that ..."
         val noteMatch = Regex(
-            "^(?:make\\s+a\\s+note\\s+(?:that\\s+)?|note\\s+that\\s+|keep\\s+in\\s+mind\\s+(?:that\\s+)?|my\\s+preferred\\s+(.+?)\\s+is\\s+(.+))$",
+            "^(?:(?:make\\s+a\\s+note|note|keep\\s+in\\s+mind)\\s+(?:that\\s+)?(.+)|my\\s+preferred\\s+(.+?)\\s+is\\s+(.+))$",
             RegexOption.IGNORE_CASE
         ).find(cleaned)
         if (noteMatch != null) {
-            val fact = if (noteMatch.groupValues[2].isNotBlank()) {
-                "preferred ${noteMatch.groupValues[1].trim()} is ${noteMatch.groupValues[2].trim()}"
+            val fact = if (noteMatch.groupValues[3].isNotBlank()) {
+                "preferred ${noteMatch.groupValues[2].trim()} is ${noteMatch.groupValues[3].trim()}"
             } else {
                 cleaned.replace(Regex("^(?:make\\s+a\\s+note|note|keep\\s+in\\s+mind)\\s+(?:that\\s+)?", RegexOption.IGNORE_CASE), "").trim()
             }
@@ -336,6 +338,63 @@ class IntentRouter @Inject constructor(
             )
         }
 
+        // Zero-network multilingual semantic classifier (English, Hinglish, Gujarati-English cues)
+        val semantic = LocalSemanticRouter.classify(cleaned, minConfidence = LAYER3_CONFIDENCE_THRESHOLD)
+        when (semantic.domain) {
+            LocalIntentDomain.DEVICE_STATUS -> return IntentRouteDecision.LocalActionPlan(
+                layer = IntentLayer.LAYER_3_LOCAL_SEMANTIC,
+                steps = listOf(
+                    IntentStepSpec(
+                        capabilityId = "plugin_device_status",
+                        arguments = buildJsonObject {},
+                        actionCategory = ActionCategory.PLUGIN_TOOL,
+                        riskLevel = RiskLevel.READ,
+                        summary = "Check device status (${semantic.matchedTerms.firstOrNull().orEmpty()})",
+                        confidence = semantic.confidence
+                    )
+                ),
+                normalizedUtterance = cleaned,
+                confidence = semantic.confidence,
+                rationale = "LocalSemanticRouter -> DEVICE_STATUS"
+            )
+            LocalIntentDomain.CALENDAR_CONFLICT -> return IntentRouteDecision.LocalActionPlan(
+                layer = IntentLayer.LAYER_3_LOCAL_SEMANTIC,
+                steps = listOf(
+                    IntentStepSpec(
+                        capabilityId = "manage_calendar",
+                        arguments = buildJsonObject { put("action", "check_conflicts") },
+                        actionCategory = ActionCategory.READ_INFO,
+                        riskLevel = RiskLevel.READ,
+                        summary = "Check calendar conflicts",
+                        confidence = semantic.confidence
+                    )
+                ),
+                normalizedUtterance = cleaned,
+                confidence = semantic.confidence,
+                rationale = "LocalSemanticRouter -> CALENDAR_CONFLICT"
+            )
+            LocalIntentDomain.MEMORY_RECALL -> {
+                val query = semantic.extractedEntity?.takeIf { it.isNotBlank() } ?: cleaned
+                return IntentRouteDecision.LocalActionPlan(
+                    layer = IntentLayer.LAYER_3_LOCAL_SEMANTIC,
+                    steps = listOf(
+                        IntentStepSpec(
+                            capabilityId = "recall_memory",
+                            arguments = buildJsonObject { put("query", query) },
+                            actionCategory = ActionCategory.READ_INFO,
+                            riskLevel = RiskLevel.READ,
+                            summary = "Recall memory: ${query.take(40)}",
+                            confidence = semantic.confidence
+                        )
+                    ),
+                    normalizedUtterance = cleaned,
+                    confidence = semantic.confidence,
+                    rationale = "LocalSemanticRouter -> MEMORY_RECALL"
+                )
+            }
+            else -> Unit
+        }
+
         return null
     }
 
@@ -359,10 +418,7 @@ class IntentRouter @Inject constructor(
         )
 
     private fun cleanUtterance(raw: String): String =
-        raw.trim()
-            .replace(Regex("^(hey\\s+friday[,:\\s]*|friday[,:\\s]*)", RegexOption.IGNORE_CASE), "")
-            .trim()
-            .trimEnd('.', '!', '?')
+        FastPathRouter.stripLeadingWakePrefix(raw)
 
     private fun splitIndependentClauses(cleaned: String): List<String> {
         val parts = cleaned.split(Regex("\\s+(?:and\\s+then|then|and)\\s+", RegexOption.IGNORE_CASE))

@@ -37,7 +37,9 @@ import javax.inject.Singleton
 data class AsrRecognitionOutcome(
     val text: String?,
     val usedOnDevice: Boolean,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val errorCode: Int? = null,
+    val preRollDroppedOnFallback: Boolean = false
 )
 
 internal data class AsrAttemptResult(
@@ -161,6 +163,7 @@ class LiveAsrSession @Inject constructor(
 
     suspend fun recognizeSingleTurn(
         localeBcp47: String,
+        offlineOnly: Boolean = false,
         onPartialResult: (String) -> Unit,
         onRmsChangedDb: (Float) -> Unit,
         onReadyForSpeech: () -> Unit = {},
@@ -174,6 +177,7 @@ class LiveAsrSession @Inject constructor(
             onReadyForSpeech = onReadyForSpeech,
             audioSourcePipe = null,
             forceSystemRecognizer = false,
+            allowSystemFallback = !offlineOnly,
             preRollPcm16 = preRollPcm16,
             onCaptureTelemetry = onCaptureTelemetry
         )
@@ -262,7 +266,7 @@ class LiveAsrSession @Inject constructor(
             attempt = firstAttempt
         )
         if (!shouldFallback) {
-            return firstAttempt.outcome
+            return firstAttempt.outcome.copy(errorCode = firstAttempt.errorCode)
         }
 
         SafeLog.w(
@@ -274,6 +278,13 @@ class LiveAsrSession @Inject constructor(
             firstAttempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
         ) {
             cachedOnDeviceLocales[localeBcp47] = false
+        }
+        val droppedPreRoll = preRollPcm16.isNotEmpty()
+        if (droppedPreRoll) {
+            SafeLog.w(
+                TAG,
+                "System SpeechRecognizer fallback cannot consume ${preRollPcm16.size} pre-roll PCM samples directly; surfacing limitation"
+            )
         }
         finishRequested.set(false)
         val fallbackAttempt = runSingleAttempt(
@@ -287,9 +298,15 @@ class LiveAsrSession @Inject constructor(
             onCaptureTelemetry = onCaptureTelemetry
         )
         return if (!fallbackAttempt.outcome.text.isNullOrBlank() || fallbackAttempt.outcome.errorMessage != null) {
-            fallbackAttempt.outcome
+            fallbackAttempt.outcome.copy(
+                errorCode = fallbackAttempt.errorCode,
+                preRollDroppedOnFallback = droppedPreRoll
+            )
         } else {
-            firstAttempt.outcome
+            firstAttempt.outcome.copy(
+                errorCode = firstAttempt.errorCode,
+                preRollDroppedOnFallback = droppedPreRoll
+            )
         }
     }
 
@@ -407,7 +424,8 @@ class LiveAsrSession @Inject constructor(
         try {
             withContext(Dispatchers.Main) {
                 runCatching { activeRecognizer?.destroy() }
-                val recognizer = if (useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                val recognizer = if (useOnDevice) {
+                    check(SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) { "On-device recognition became unavailable" }
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                 } else {
                     usingOnDevice = false
@@ -566,7 +584,8 @@ class LiveAsrSession @Inject constructor(
                                     outcome = AsrRecognitionOutcome(
                                         text = fallbackText,
                                         usedOnDevice = usingOnDevice,
-                                        errorMessage = message
+                                        errorMessage = message,
+                                        errorCode = error
                                     ),
                                     errorCode = error,
                                     readyReached = readyAt > 0L,
@@ -637,7 +656,7 @@ class LiveAsrSession @Inject constructor(
 
     suspend fun finishListening() {
         // A release can arrive while locale probing or recorder setup is still running.
-        val deferred = withTimeoutOrNull(1_800L) {
+        val deferred = withTimeoutOrNull(1_200L) {
             while (activeDeferred == null || activeDeferred?.isCompleted == true) delay(10L)
             activeDeferred
         } ?: return
@@ -646,18 +665,18 @@ class LiveAsrSession @Inject constructor(
 
         val readySignal = activeReadySignal
         if (readySignal != null && !readySignal.isCompleted) {
-            withTimeoutOrNull(1_800L) { readySignal.await() }
+            withTimeoutOrNull(1_200L) { readySignal.await() }
         }
         if (deferred.isCompleted || turnCancelled.get()) return
 
         val readyAt = readyAtElapsedMs.get()
         if (readyAt > 0L) {
             val sinceReady = SystemClock.elapsedRealtime() - readyAt
-            val minActiveMs = if (hasHeardSpeech()) 250L else 400L
+            val minActiveMs = if (hasHeardSpeech()) 120L else 200L
             val tailWaitMs = if (hasHeardSpeech()) {
-                250L
+                120L
             } else {
-                (minActiveMs - sinceReady).coerceAtLeast(150L)
+                (minActiveMs - sinceReady).coerceAtLeast(80L)
             }
             delay(tailWaitMs)
         }

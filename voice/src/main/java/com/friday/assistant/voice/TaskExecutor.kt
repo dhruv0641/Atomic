@@ -80,6 +80,20 @@ class TaskExecutor @Inject constructor(
     private val lockMutexes = ConcurrentHashMap<ResourceLock, Mutex>()
     private val _activeTask = MutableStateFlow<AgentTask?>(null)
     val activeTask: StateFlow<AgentTask?> = _activeTask.asStateFlow()
+    private var privacyEpoch = 0L
+
+    @Synchronized
+    fun clearPrivateContext() {
+        privacyEpoch++
+        _activeTask.value = null
+    }
+
+    @Synchronized
+    private fun publishTask(task: AgentTask, epoch: Long, callback: (AgentTask) -> Unit) {
+        if (epoch != privacyEpoch) throw kotlinx.coroutines.CancellationException("Privacy context cleared")
+        _activeTask.value = task
+        callback(task)
+    }
 
     suspend fun executeTask(
         initialTask: AgentTask,
@@ -87,9 +101,9 @@ class TaskExecutor @Inject constructor(
         gateway: StepAuthorizationGateway,
         onTaskUpdated: (AgentTask) -> Unit = {}
     ): TaskExecutionReport {
+        val executionEpoch = synchronized(this) { privacyEpoch }
         var currentTask = initialTask.copy(status = TaskStatus.VALIDATED, updatedAt = System.currentTimeMillis())
-        _activeTask.value = currentTask
-        onTaskUpdated(currentTask)
+        publishTask(currentTask, executionEpoch, onTaskUpdated)
 
         val stepOutputs = ConcurrentHashMap<String, ToolExecutionResult>()
         val identicalFailureCounts = ConcurrentHashMap<String, Int>()
@@ -98,8 +112,7 @@ class TaskExecutor @Inject constructor(
 
         authorizationEngine.resetEmergencyStop()
         currentTask = currentTask.copy(status = TaskStatus.RUNNING, updatedAt = System.currentTimeMillis())
-        _activeTask.value = currentTask
-        onTaskUpdated(currentTask)
+        publishTask(currentTask, executionEpoch, onTaskUpdated)
 
         while (!currentTask.status.isTerminal) {
             if (System.currentTimeMillis() - startedAtMs > currentTask.constraints.deadlineMs) {
@@ -168,12 +181,10 @@ class TaskExecutor @Inject constructor(
                 status = nextStatus,
                 updatedAt = System.currentTimeMillis()
             )
-            _activeTask.value = currentTask
-            onTaskUpdated(currentTask)
+            publishTask(currentTask, executionEpoch, onTaskUpdated)
         }
 
-        _activeTask.value = currentTask
-        onTaskUpdated(currentTask)
+        publishTask(currentTask, executionEpoch, onTaskUpdated)
 
         val spokenSummary = buildTaskSpokenSummary(currentTask, stepOutputs)
         return TaskExecutionReport(

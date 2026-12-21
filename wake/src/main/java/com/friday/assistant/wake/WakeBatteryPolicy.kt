@@ -61,7 +61,7 @@ object WakeBatteryPolicy {
             WakeBatteryMode.LOW_LATENCY -> WakePolicyDecision(
                 shouldRunService = true,
                 shouldCaptureWakeAudio = true,
-                numThreads = 1,
+                numThreads = 2,
                 reason = "Listening (screen-on & screen-off)"
             )
             WakeBatteryMode.BALANCED -> {

@@ -306,17 +306,28 @@ class FileManagerTool @Inject constructor(
                     "No installed app can open ${targetEntry.displayName}."
                 )
             }
-            context.startActivity(intent)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("openedUri", targetEntry.uri)
-                    put("name", targetEntry.displayName)
-                    put("mimeType", targetEntry.mimeType)
-                }.toString(),
-                spokenSummary = "Opened ${targetEntry.displayName}."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = targetEntry.displayName,
+                packageName = null,
+                intent = intent,
+                notificationId = 4216
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("openedUri", targetEntry.uri)
+                        put("name", targetEntry.displayName)
+                        put("mimeType", targetEntry.mimeType)
+                    }.toString(),
+                    spokenSummary = "Opened ${targetEntry.displayName}."
+                )
+            } else {
+                outcome.toToolResult(mapOf("name" to targetEntry.displayName, "mimeType" to targetEntry.mimeType))
+            }
         } catch (t: Throwable) {
             SafeLog.w(TAG, "Open file failed: ${t.message}")
             ToolExecutionResult(

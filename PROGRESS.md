@@ -2,7 +2,7 @@
 
 **Target Device:** OnePlus 12 (`CPH2573`, 12 GB RAM, 256 GB), Android 17 (API 37), OxygenOS  
 **Package:** `com.friday.assistant` (`minSdk = 35`, `compileSdk = 37`, `targetSdk = 37`)  
-**Current Milestone:** Master Transformation **Phase 4 Done** (`43/86` = `50%`; Phases 0–4 + Overnight Orchestrator verified on OnePlus 12). Starting Phase 5.
+**Current Milestone:** Master Transformation **P7-2 Done** — **59/86 (69%)**, 27 tasks remain. Encrypted automation definitions and reference-only scheduling are implemented, including exact-access fallback, local reminders/briefings, runtime privacy/permission/revision checks, deduplication and safe resume boundaries. Core/settings tests, core/app lint and debug app/test installs passed. Final OnePlus 12 scheduling/storage/migrations/persistence suite passed **10/10 in 29.763 s** on 2026-12-19; core/settings JaCoCo reports generated. Full combined regression remains Phase 6's **55/55 in 192.748 s** before scheduling; Phase 7 has targeted verification. Timing/OEM/accuracy limits are in TEST_REPORT.md. Now implementing P7-3 event triggers.
 
 ---
 
@@ -303,6 +303,36 @@ Expand deterministic device/system tools, SAF/MediaStore file management, Email/
 - `dumpsys power`: `Wake Locks: size=0`; `logcat`: `0` secret leaks.
 
 ### Next implementation step
-Execute Phase 5 (`P5-1`..`P5-7`): Room/SQLCipher `MIGRATION_2_3` with automated migration tests, 10-category memory model + hybrid retrieval, duplicate/contradiction/supersession handling, full deletion propagation, strict Private Mode enforcement, and Memory Management UI.
+Phase 5 is in progress; P5-1 is complete (see below).
+
+---
+
+## Milestone: Phase 5 — Encrypted memory schema foundation (2026-12-18)
+
+### Implementation completed
+- Added Room/SQLCipher schema v3 with additive `MIGRATION_2_3` and registered the complete v1→v2→v3 migration chain.
+- Added ten memory categories while preserving all five legacy category values and existing records.
+- Added owner, source reference, confidence, importance, sensitivity, retention, expiration, verification, embedding model version, sync and deletion status metadata to persistent/domain records.
+- Preserved metadata when saving an existing key. Enabled Room schema export and included the generated v3 schema in the workspace changes.
+- Added encrypted v2 migration/round-trip coverage, updated the existing v1 migration test, and added a repository regression test. Details: `docs/engineering/MEMORY_SCHEMA.md`.
+
+### Verification
+- All-module unit tests: 116 passed initially; memory tests rerun after adding metadata regression coverage: 3/3 passed (117 total tests across the final source).
+- Debug app and AndroidTest APK builds passed; full-project `lintDebug` passed.
+- Debug app/test APKs installed in place on OnePlus 12.
+- `MemorySchemaMigrationInstrumentedTest`, `Phase5MemoryPrivateModeInstrumentedTest`, and `FridayPersistenceInstrumentedTest`: **5/5 passed**, 4.002 s.
+- `git diff --check`: passed.
+- P5-2 through P5-7 remain pending; metadata storage alone does not implement retention, synchronization or hybrid retrieval policies.
+
+### Next implementation step
+P5-2 completed: bounded exact-key/keyword candidates, key entity overlap, local 256-dimensional feature-hashed trigram similarity, recency/relevance/importance/pin ranking, and owner/sensitivity/expiry/deletion/confidence filters. No unrelated top-N fallback; Unicode tokens and zero limits handled. Settings rechecked before recording access. Maximum 769 candidates and 50 results. This lexical baseline does not provide trained semantic synonym retrieval; see `docs/engineering/MEMORY_RETRIEVAL.md`.
+
+Verification: memory unit tests **7/7 passed**, memory lint, debug/test APK build/install passed. OnePlus 12 encrypted DAO/migration and repository/Private Mode tests **2/2 passed**, **3.735 s**. `git diff --check` passed. Full regression was not repeated for P5-2.
+
+P5-3 and P5-4 completed. Exact deduplication and stable preferred-field keys support explicit corrections without retaining obsolete active facts; inferred contradictions are blocked and new suggestions expire with confidence below automatic recall threshold. Transactional erasure propagates into current history/audit stores, supports literal query matching and frozen date-range confirmation, and rolls back source deletions if memory deletion fails.
+
+P5-5/P5-6/P5-7 are in final verification. Added a settings/persistence write lease, HTTP/WebSocket/MCP guards, cancellation/context clearing, offline-only ASR and offline TTS selection, learning/retention controls and export redaction. Existing encrypted migration plus expanded rollback/date/correction device tests passed. The new production graph probe initially failed because its Hilt entrypoint was test-only; it was moved into the debug source set and is being rebuilt. Details: `docs/engineering/MEMORY_POLICIES.md`.
+
+Current verification: memory unit tests 10/10, providers 17/17, settings 4/4; full-project lint passed before the debug-harness adjustment. Final build, production binding probe, device UI and combined suite remain pending.
 
 

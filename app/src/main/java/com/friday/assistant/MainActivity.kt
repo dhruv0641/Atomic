@@ -179,6 +179,8 @@ private fun FridayRoot(
                         onOpenAccessibilitySettings = homeViewModel::onOpenAccessibilitySettings,
                         onOpenSettings = { currentTab = FridayTab.SETTINGS },
                         onOpenPermissions = { showOnboarding = true },
+                        onOpenVision = { homeViewModel.openVision() },
+                        onOpenAutomations = { homeViewModel.openAutomations() },
                         modifier = contentModifier
                     )
                     FridayTab.HISTORY -> HistoryScreen(

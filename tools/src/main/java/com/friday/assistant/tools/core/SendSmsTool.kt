@@ -171,16 +171,22 @@ class SendSmsTool @Inject constructor(
     }
 
     private fun openSmsDraftFallback(number: String, label: String, message: String): ToolExecutionResult {
-        return try {
-            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
-                putExtra("sms_body", message)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(number)}")).apply {
+            putExtra("sms_body", message)
+        }
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = "SMS draft for $label",
+            packageName = null,
+            intent = intent,
+            notificationId = 4214
+        )
+        return if (outcome.succeeded) {
             ToolExecutionResult(
                 success = true,
                 outputJson = buildJsonObject {
                     put("success", true)
+                    put("status", outcome.status.name)
                     put("recipient", label)
                     put("phoneNumber", number)
                     put("sentDirectly", false)
@@ -190,15 +196,8 @@ class SendSmsTool @Inject constructor(
                 }.toString(),
                 spokenSummary = "SMS permission is not granted, so I opened a draft message for $label."
             )
-        } catch (t: Throwable) {
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "SMS draft error")
-                }.toString(),
-                spokenSummary = "Could not send or draft SMS to $label."
-            )
+        } else {
+            outcome.toToolResult(mapOf("recipient" to label, "phoneNumber" to number))
         }
     }
 

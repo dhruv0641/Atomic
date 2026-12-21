@@ -7,3 +7,19 @@ plugins {
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.hilt) apply false
 }
+
+// Local JVM coverage; production and device-test artifacts are unchanged.
+subprojects {
+    pluginManager.withPlugin("com.android.application") {
+        extensions.configure<com.android.build.api.dsl.ApplicationExtension> {
+            buildTypes.named("debug") { enableUnitTestCoverage = true }
+            testCoverage { jacocoVersion = "0.8.15" }
+        }
+    }
+    pluginManager.withPlugin("com.android.library") {
+        extensions.configure<com.android.build.api.dsl.LibraryExtension> {
+            buildTypes.named("debug") { enableUnitTestCoverage = true }
+            testCoverage { jacocoVersion = "0.8.15" }
+        }
+    }
+}

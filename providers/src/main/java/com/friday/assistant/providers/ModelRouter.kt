@@ -1,5 +1,6 @@
 package com.friday.assistant.providers
 
+import com.friday.assistant.core.intelligence.LocalInferenceBackend
 import com.friday.assistant.settings.FridaySettings
 import com.friday.assistant.settings.ProviderConfig
 import com.friday.assistant.settings.ProviderRepository
@@ -94,8 +95,10 @@ sealed interface RouteSelectionDecision {
  */
 @Singleton
 class ModelRouter @Inject constructor(
-    private val providerRepository: ProviderRepository
+    private val providerRepository: ProviderRepository,
+    private val localInferenceBackend: LocalInferenceBackend?
 ) {
+    constructor(providerRepository: ProviderRepository) : this(providerRepository, null)
     private val healthByProvider = ConcurrentHashMap<String, ProviderHealthStatus>()
     private val lock = Any()
     private var currentDayKey: String = LocalDate.now().toString()
@@ -146,15 +149,29 @@ class ModelRouter @Inject constructor(
                 ModelRoute.EMBEDDINGS
             ))
 
-        if (privacyBlocksCloud || request.offlineOnly || (preferLocal && route.supportsLocalExecution)) {
-            if (route.supportsLocalExecution) {
+        val localModelLoaded = localInferenceBackend?.isLoaded == true
+        val routeSupportsLocalNow = route.supportsLocalExecution ||
+            (localModelLoaded && route in setOf(
+                ModelRoute.GENERAL_CONVERSATION,
+                ModelRoute.COMPLEX_REASONING,
+                ModelRoute.TOOL_CALLING
+            ))
+
+        if (privacyBlocksCloud || request.offlineOnly || (preferLocal && routeSupportsLocalNow)) {
+            if (routeSupportsLocalNow) {
+                val loadedLabel = localInferenceBackend?.takeIf { it.isLoaded }?.let {
+                    "${it.backendName}:${it.activeBackendType?.name?.lowercase() ?: "cpu"}"
+                }
                 val localRuntime = when (route) {
                     ModelRoute.ASR -> "on-device-asr-and-sherpa"
                     ModelRoute.TTS -> "android-offline-tts"
-                    ModelRoute.INTENT_CLASSIFICATION -> "intent-router-layers-1-3"
+                    ModelRoute.INTENT_CLASSIFICATION -> loadedLabel ?: "intent-router-layers-1-3"
                     ModelRoute.EMBEDDINGS -> "local-token-similarity"
-                    ModelRoute.VISION -> "on-device-mlkit-ocr"
-                    ModelRoute.DOCUMENT_PROCESSING -> "on-device-pdf-extractor"
+                    ModelRoute.VISION -> "on-device-tesseract-and-zxing"
+                    ModelRoute.DOCUMENT_PROCESSING -> loadedLabel ?: "on-device-pdf-extractor"
+                    ModelRoute.GENERAL_CONVERSATION,
+                    ModelRoute.COMPLEX_REASONING,
+                    ModelRoute.TOOL_CALLING -> loadedLabel ?: "local-runtime"
                     else -> "local-runtime"
                 }
                 return RouteSelectionDecision.LocalSelected(
@@ -300,6 +317,18 @@ class ModelRouter @Inject constructor(
         val safeCost = estimatedCostUsd.coerceAtLeast(0.0)
         dailyCostUsd += safeCost
         monthlyCostUsd += safeCost
+    }
+
+    /** Reserve an app-side estimate before dispatch; failed requests can still incur provider charges. */
+    fun reserveEstimatedCost(amountUsd: Double, budget: RouteBudgetConfig): Boolean = synchronized(lock) {
+        require(amountUsd.isFinite() && amountUsd > 0)
+        rollPeriodIfNeededLocked(LocalDate.now().toString(), YearMonth.now().toString())
+        if (!budget.dailySpendCapUsd.isFinite() || !budget.monthlySpendCapUsd.isFinite() ||
+            dailyCostUsd + amountUsd > budget.dailySpendCapUsd ||
+            monthlyCostUsd + amountUsd > budget.monthlySpendCapUsd) return@synchronized false
+        dailyCostUsd += amountUsd
+        monthlyCostUsd += amountUsd
+        true
     }
 
     fun isWithinBudget(

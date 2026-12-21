@@ -31,6 +31,10 @@ abstract class MemoryModule {
     @Singleton
     abstract fun bindMemoryStore(impl: MemoryRepositoryImpl): MemoryStore
 
+    @Binds
+    @Singleton
+    abstract fun bindAutomationStore(impl: com.friday.assistant.memory.AutomationRepositoryImpl): com.friday.assistant.core.automation.AutomationStore
+
     companion object {
         private const val DB_NAME = "friday_encrypted.db"
 
@@ -51,10 +55,13 @@ abstract class MemoryModule {
                 FridayDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(FridayDatabase.MIGRATION_1_2)
+                .addMigrations(FridayDatabase.MIGRATION_1_2, FridayDatabase.MIGRATION_2_3, FridayDatabase.MIGRATION_3_4)
                 .openHelperFactory(factory)
                 .build()
         }
+
+        @Provides
+        fun provideAutomationDao(database: FridayDatabase): com.friday.assistant.memory.AutomationDao = database.automationDao()
 
         @Provides
         fun provideAuditLogDao(database: FridayDatabase): AuditLogDao =
@@ -75,7 +82,8 @@ abstract class MemoryModule {
             settingsRepository: dagger.Lazy<SettingsRepository>
         ): AuditLogger = AuditLoggerImpl(
             auditLogDao = auditLogDao,
-            isPrivateMode = { settingsRepository.get().settings.first().privateMode }
+            isPrivateMode = { settingsRepository.get().settings.first().privateMode },
+            persistenceGate = { block -> settingsRepository.get().withPrivacyWrite { block() } }
         )
     }
 }

@@ -103,6 +103,75 @@ class FastPathRouterTest {
     }
 
     @Test
+    fun `chrome search retains the query instead of treating the whole command as an app name`() {
+        val match = FastPathRouter.route("open chrome and search car")!!
+        assertEquals("open_app", match.toolName)
+        assertEquals("com.android.chrome", match.args.str("package_name"))
+        assertEquals("car", match.args.str("search_query"))
+        assertEquals(
+            "red cars and bikes",
+            FastPathRouter.route("open Chrome and search for red cars and bikes")!!.args.str("search_query")
+        )
+        assertEquals(
+            "Python tutorials",
+            FastPathRouter.route("Search Python tutorials in Chrome")!!.args.str("search_query")
+        )
+        assertEquals(
+            "Python tutorials",
+            FastPathRouter.route("Chrome search Python tutorials")!!.args.str("search_query")
+        )
+        assertEquals(
+            "today's weather",
+            FastPathRouter.route("Hey Atomic, Google today's weather")!!.args.str("search_query")
+        )
+        assertEquals(
+            "cybersecurity courses",
+            FastPathRouter.route("Atomic, search for cybersecurity courses")!!.args.str("search_query")
+        )
+        assertEquals(
+            "Python tutorials",
+            FastPathRouter.route("open Chrome, search Python tutorials")!!.args.str("search_query")
+        )
+        assertEquals(
+            "Python tutorials",
+            FastPathRouter.route("Atomic, Chrome kholo aur Python tutorials search karo")!!.args.str("search_query")
+        )
+        val waHinglish = FastPathRouter.route("Atomic, WhatsApp kholo")!!
+        assertEquals("open_app", waHinglish.toolName)
+        assertEquals("WhatsApp", waHinglish.args.str("app_name"))
+        val chat = FastPathRouter.route("open Prit Radadiya chat in WhatsApp")!!
+        assertEquals("open_whatsapp_chat", chat.toolName)
+        assertEquals("Prit Radadiya", chat.args.str("contact_query"))
+        assertEquals(RiskLevel.LOW, chat.riskLevel)
+        assertNull(chat.args.str("message"))
+        assertNull(FastPathRouter.route("open Chrome and click the first result"))
+        assertNull(FastPathRouter.route("search for my files"))
+    }
+
+    @Test
+    fun `in-app screen control commands route locally`() {
+        assertEquals("scroll_forward", FastPathRouter.route("scroll down")!!.args.str("action"))
+        assertEquals("scroll_backward", FastPathRouter.route("scroll up")!!.args.str("action"))
+        assertEquals("back", FastPathRouter.route("go back")!!.args.str("action"))
+        assertEquals("home", FastPathRouter.route("go home")!!.args.str("action"))
+        val tap = FastPathRouter.route("tap on the Search button")!!
+        assertEquals("screen_control", tap.toolName)
+        assertEquals("click_node", tap.args.str("action"))
+        assertEquals("Search", tap.args.str("target"))
+        val type = FastPathRouter.route("type Python tutorials")!!
+        assertEquals("input_text", type.args.str("action"))
+        assertEquals("Python tutorials", type.args.str("text"))
+        assertNull(FastPathRouter.route("type my password"))
+
+        assertEquals("read_screen", FastPathRouter.route("read the screen")!!.args.str("action"))
+        assertEquals("read_screen", FastPathRouter.route("what's on my screen")!!.args.str("action"))
+        assertEquals("look_at_screen", FastPathRouter.route("look at my screen")!!.args.str("action"))
+        assertEquals("look_at_screen", FastPathRouter.route("what is in this image")!!.args.str("action"))
+        assertEquals("look_at_screen", FastPathRouter.route("what does this chart show")!!.args.str("action"))
+        assertEquals("look_at_screen", FastPathRouter.route("take a screenshot")!!.args.str("action"))
+    }
+
+    @Test
     fun `conversational prompts return null for cloud path`() {
         assertNull(FastPathRouter.route("Explain how transformers work"))
         assertNull(FastPathRouter.route("What is the weather in Ahmedabad?"))

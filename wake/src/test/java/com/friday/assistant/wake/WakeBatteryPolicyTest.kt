@@ -107,7 +107,7 @@ class WakeBatteryPolicyTest {
     }
 
     @Test
-    fun lowLatencyCapturesEvenScreenOffOnBatteryWithSingleThread() {
+    fun lowLatencyCapturesEvenScreenOffOnBatteryWithTwoThreads() {
         val decision = WakeBatteryPolicy.evaluate(
             WakePolicyInput(
                 wakeWordEnabled = true,
@@ -121,7 +121,7 @@ class WakeBatteryPolicyTest {
         )
         assertTrue(decision.shouldRunService)
         assertTrue(decision.shouldCaptureWakeAudio)
-        assertEquals(1, decision.numThreads)
+        assertEquals(2, decision.numThreads)
     }
 
     @Test

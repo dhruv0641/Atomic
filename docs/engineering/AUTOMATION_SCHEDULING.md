@@ -1,0 +1,13 @@
+# Automation scheduling
+
+P7-2 is complete and verified (59/86 tasks, 69%). The earlier IDE connection stall recovered after Gradle sync.
+
+The scheduler now observes encrypted rule revisions and privacy/suspension settings. WorkManager input contains only a rule ID, instance ID, revision and occurrence time. The worker reloads the current rule, checks time/conditions/permissions/privacy, and atomically claims the occurrence. No conversation authorization or emergency-stop state is reset by background work.
+
+Schedules use a stored IANA time zone, shift nonexistent local times forward across DST gaps, and choose the earlier offset once during overlaps. Single reminders have a 24-hour catch-up window; recurring schedules have one hour. Leaving Private Mode or suspension advances a resume boundary so earlier occurrences cannot replay.
+
+Exact timing is optional. SCHEDULE_EXACT_ALARM special access is checked at scheduling time; missing access falls back to approximate WorkManager delivery without background permission prompts. Exact alarms wake a private receiver that enqueues work; OS and WorkManager latency can still delay visible delivery. An independent WorkManager backup uses the same occurrence claim. Protected boot/package/time/time-zone/access-change broadcasts trigger reconciliation. A 15-minute maintenance worker runs only while eligible rules exist; app startup also reconciles; Android force-stop prevents background delivery until the app is reopened.
+
+Only bounded local reminder notifications and morning/evening briefings are supported in this milestone. Briefings include battery state and up to three upcoming local-calendar entries when permission is available. There are no weather/network/model calls, microphone access, automatic TTS, external messages, or arbitrary stored-tool execution. Unsupported actions require user review before any step runs. Notification content is private on the lock screen with a generic public version. Delivery is successful only after observing the app's active notification.
+
+Core scheduling/coordinator tests (12 new checks), settings unit tests, core/app lint and in-place debug app/test installation passed. Initial OnePlus 12 scheduling suite: 3/3 in 13.995 s. Final combined scheduling/storage/migration/persistence suite: 10/10 in 29.763 s, including actual local reminder and morning/evening briefing delivery, private lock-screen content, dedup, invalid work, bounded retries/cancellation, idle-maintenance cancellation and independent Private Mode/suspension resume boundaries. Core/settings JaCoCo reports generated. P7-2 is marked complete. Event triggers (P7-3) are now in progress; creation/confirmation UI and full automation controls follow.

@@ -67,7 +67,9 @@ data class RouteBudgetConfig(
     val dailySpendCapUsd: Double = 2.0,
     val monthlySpendCapUsd: Double = 20.0,
     val localOnlyPrivacyEnforced: Boolean = false,
-    val preferLocalRoutesWhenAvailable: Boolean = true
+    val preferLocalRoutesWhenAvailable: Boolean = true,
+    val localModelPath: String = "",
+    val localModelBackend: String = "CPU"
 )
 
 @Serializable
@@ -93,7 +95,11 @@ data class FridaySettings(
     val routeBudget: RouteBudgetConfig = RouteBudgetConfig(),
     val screenControlAllowlist: Set<String> = emptySet(),
     val memoryEnabled: Boolean = true,
+    val memoryLearningEnabled: Boolean = true,
+    val memoryRetentionDays: Int = 0,
     val privateMode: Boolean = false,
+    val automationsSuspended: Boolean = false,
+    val automationResumeAfterMs: Long = 0,
     val batteryMode: BatteryMode = BatteryMode.BALANCED,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val onboardingCompleted: Boolean = false

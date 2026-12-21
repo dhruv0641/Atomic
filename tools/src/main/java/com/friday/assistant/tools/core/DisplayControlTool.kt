@@ -149,22 +149,22 @@ class DisplayControlTool @Inject constructor(
     }
 
     private fun openDisplaySettings(): ToolExecutionResult {
-        return try {
-            val intent = Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+        val intent = Intent(Settings.ACTION_DISPLAY_SETTINGS)
+        val outcome = ActivityLaunchHelper.launch(
+            context = context,
+            label = "Display settings",
+            packageName = null,
+            intent = intent,
+            notificationId = 4207
+        )
+        return if (outcome.succeeded) {
             ToolExecutionResult(
                 success = true,
-                outputJson = """{"success":true,"openedDisplaySettings":true}""",
+                outputJson = """{"success":true,"status":"DISPATCHED","openedDisplaySettings":true}""",
                 spokenSummary = "Opened Display settings."
             )
-        } catch (t: Throwable) {
-            ToolExecutionResult(
-                success = false,
-                outputJson = """{"success":false,"error":"${t.message ?: "Display settings failed"}"}""",
-                spokenSummary = "Could not open Display settings."
-            )
+        } else {
+            outcome.toToolResult()
         }
     }
 

@@ -41,6 +41,7 @@ abstract class ToolsModule {
     @Binds @IntoSet abstract fun bindMediaControlTool(impl: MediaControlTool): FridayTool
     @Binds @IntoSet abstract fun bindAlarmTimerTool(impl: AlarmTimerTool): FridayTool
     @Binds @IntoSet abstract fun bindOpenAppTool(impl: OpenAppTool): FridayTool
+    @Binds @IntoSet abstract fun bindOpenWhatsAppChatTool(impl: com.friday.assistant.tools.core.OpenWhatsAppChatTool): FridayTool
     @Binds @IntoSet abstract fun bindNavigationTool(impl: NavigationTool): FridayTool
     @Binds @IntoSet abstract fun bindCallContactTool(impl: CallContactTool): FridayTool
     @Binds @IntoSet abstract fun bindSendSmsTool(impl: SendSmsTool): FridayTool
@@ -61,4 +62,7 @@ abstract class ToolsModule {
     @Binds @IntoSet abstract fun bindContactsTool(impl: ContactsTool): FridayTool
     @Binds @IntoSet abstract fun bindFileManagerTool(impl: FileManagerTool): FridayTool
     @Binds @IntoSet abstract fun bindEmailTool(impl: EmailTool): FridayTool
+    @Binds @IntoSet abstract fun bindReadBarcodeTool(impl: com.friday.assistant.tools.vision.ReadBarcodeTool): FridayTool
+    @Binds @IntoSet abstract fun bindReadImageTextTool(impl: com.friday.assistant.tools.vision.ReadImageTextTool): FridayTool
+    @Binds @IntoSet abstract fun bindReadPdfTool(impl: com.friday.assistant.tools.documents.ReadPdfTool): FridayTool
 }

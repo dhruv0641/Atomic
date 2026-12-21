@@ -3,7 +3,6 @@ package com.friday.assistant.tools.core
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import com.friday.assistant.core.logging.SafeLog
 import com.friday.assistant.core.safety.ActionCategory
 import com.friday.assistant.core.safety.RiskLevel
 import com.friday.assistant.tools.FridayTool
@@ -66,33 +65,15 @@ class NavigationTool @Inject constructor(
             )
         }
 
-        return try {
-            context.startActivity(chosen)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("destination", destination)
-                }.toString(),
-                spokenSummary = "Starting navigation to $destination."
-            )
-        } catch (t: Throwable) {
-            SafeLog.e(TAG, "Navigation launch error", t)
-            ToolExecutionResult(
-                success = false,
-                outputJson = buildJsonObject {
-                    put("success", false)
-                    put("error", t.message ?: "Navigation error")
-                }.toString(),
-                spokenSummary = "Could not start navigation."
-            )
-        }
+        return ActivityLaunchHelper.launch(
+            context = context,
+            label = "navigation to $destination",
+            packageName = null,
+            intent = chosen,
+            notificationId = 4204
+        ).toToolResult(mapOf("destination" to destination))
     }
 
     override suspend fun verify(result: ToolExecutionResult): ToolVerificationResult =
         ToolVerificationResult(result.success, result.spokenSummary)
-
-    companion object {
-        private const val TAG = "NavigationTool"
-    }
 }

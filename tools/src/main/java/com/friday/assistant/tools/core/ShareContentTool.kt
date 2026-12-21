@@ -78,16 +78,27 @@ class ShareContentTool @Inject constructor(
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (streamUri != null) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(chooser)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("openedChooser", true)
-                    if (streamUri != null) put("uri", streamUri.toString())
-                }.toString(),
-                spokenSummary = "Opened the Android share sheet. Choose an app to send."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = "share sheet",
+                packageName = null,
+                intent = chooser,
+                notificationId = 4210
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("openedChooser", true)
+                        if (streamUri != null) put("uri", streamUri.toString())
+                    }.toString(),
+                    spokenSummary = "Opened the Android share sheet. Choose an app to send."
+                )
+            } else {
+                outcome.toToolResult()
+            }
         } catch (t: Throwable) {
             SafeLog.w(TAG, "Sharesheet failed: ${t.message}")
             ToolExecutionResult(

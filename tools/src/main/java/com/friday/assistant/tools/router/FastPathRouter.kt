@@ -21,11 +21,19 @@ data class FastPathMatch(
  */
 object FastPathRouter {
 
-    fun route(rawUtterance: String): FastPathMatch? {
-        val cleaned = rawUtterance.trim()
-            .replace(Regex("^(hey\\s+friday[,:\\s]*|friday[,:\\s]*)", RegexOption.IGNORE_CASE), "")
+    private val WAKE_PREFIX_REGEX = Regex(
+        "^(?:(?:hey|ok|okay|hi)\\s+(?:friday|atomic)|friday|atomic)[,:\\s-]+",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun stripLeadingWakePrefix(rawUtterance: String): String =
+        rawUtterance.trim()
+            .replace(WAKE_PREFIX_REGEX, "")
             .trim()
             .trimEnd('.', '!', '?')
+
+    fun route(rawUtterance: String): FastPathMatch? {
+        val cleaned = stripLeadingWakePrefix(rawUtterance)
         if (cleaned.isEmpty()) return null
         val lower = cleaned.lowercase()
 
@@ -46,7 +54,7 @@ object FastPathRouter {
         matchReadNotifications(lower)?.let { return it }
         matchDismissNotifications(cleaned, lower)?.let { return it }
         matchNotificationReply(cleaned)?.let { return it }
-        matchScreenControl(lower)?.let { return it }
+        matchScreenControl(cleaned, lower)?.let { return it }
         matchSocialMessage(cleaned)?.let { return it }
         matchCall(cleaned, lower)?.let { return it }
         matchSms(cleaned)?.let { return it }
@@ -346,6 +354,41 @@ object FastPathRouter {
     }
 
     private fun matchOpenApp(cleaned: String): FastPathMatch? {
+        val chat = Regex(
+            "^(?:please\\s+)?open\\s+(.+?)(?:'s)?\\s+chat\\s+(?:in|on)\\s+whatsapp$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (chat != null) {
+            return FastPathMatch(
+                toolName = "open_whatsapp_chat",
+                args = buildJsonObject { put("contact_query", chat.groupValues[1].trim()) },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Open WhatsApp chat with ${chat.groupValues[1].trim()}"
+            )
+        }
+        val browserSearch = matchBrowserSearch(cleaned)
+        if (browserSearch != null) return browserSearch
+        // A screen workflow or compound request is not an installed app name.
+        if (Regex("\\s+(?:and|then|in|on)\\s+", RegexOption.IGNORE_CASE).containsMatchIn(cleaned) ||
+            Regex("\\bchat\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleaned)) return null
+        // Hinglish app open: "WhatsApp kholo", "Chrome khol"
+        val hinglishOpen = Regex(
+            "^(?:please\\s+)?(.+?)\\s+(?:kholo|khol\\s+do|open\\s+karo)$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (hinglishOpen != null) {
+            val appName = hinglishOpen.groupValues[1].trim()
+            if (appName.isNotBlank() && !Regex("\\b(?:aur|and|search|chat)\\b", RegexOption.IGNORE_CASE).containsMatchIn(appName)) {
+                return FastPathMatch(
+                    toolName = "open_app",
+                    args = buildJsonObject { put("app_name", appName) },
+                    actionCategory = ActionCategory.DEVICE_CONTROL,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Open $appName"
+                )
+            }
+        }
         val m = Regex(
             "^(?:please\\s+)?(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$",
             RegexOption.IGNORE_CASE
@@ -361,7 +404,94 @@ object FastPathRouter {
         )
     }
 
+    private fun matchBrowserSearch(cleaned: String): FastPathMatch? {
+        val patterns = listOf(
+            // "open chrome and search for Python tutorials", "open chrome, search Python tutorials"
+            Regex(
+                "^(?:please\\s+)?(?:open|launch|start)\\s+(?:the\\s+)?(?:google\\s+)?(?:chrome|browser)(?:\\s+app)?(?:[,;]|\\s+(?:and(?:\\s+then)?|then))\\s+search(?:\\s+for)?\\s+(.+)$",
+                RegexOption.IGNORE_CASE
+            ),
+            // Hinglish: "chrome kholo aur python tutorials search karo"
+            Regex(
+                "^(?:please\\s+)?(?:google\\s+)?chrome\\s+(?:kholo|khol|open\\s+karo)(?:[,;]|\\s+(?:aur|and))\\s+(.+?)\\s+search(?:\\s+karo)?$",
+                RegexOption.IGNORE_CASE
+            ),
+            // Hinglish: "chrome me/par python tutorials search karo"
+            Regex(
+                "^(?:please\\s+)?(?:google\\s+)?chrome\\s+(?:me|mein|par|pe)\\s+(.+?)\\s+search(?:\\s+karo)?$",
+                RegexOption.IGNORE_CASE
+            ),
+            // "search Python tutorials in/on chrome", "search for weather on google"
+            Regex(
+                "^(?:please\\s+)?search(?:\\s+for)?\\s+(.+?)\\s+(?:in|on)\\s+(?:the\\s+)?(?:google\\s+)?(?:chrome|browser|google)(?:\\s+app)?$",
+                RegexOption.IGNORE_CASE
+            ),
+            // "search in/on chrome for Python tutorials"
+            Regex(
+                "^(?:please\\s+)?search\\s+(?:in|on)\\s+(?:the\\s+)?(?:google\\s+)?(?:chrome|browser|google)(?:\\s+app)?\\s+(?:for\\s+)?(.+)$",
+                RegexOption.IGNORE_CASE
+            ),
+            // "chrome search Python tutorials"
+            Regex(
+                "^(?:please\\s+)?(?:google\\s+)?chrome\\s+search(?:\\s+for)?\\s+(.+)$",
+                RegexOption.IGNORE_CASE
+            ),
+            // "google Python tutorials", "google today's weather"
+            Regex(
+                "^(?:please\\s+)?google(?:\\s+search)?(?:\\s+for)?\\s+(.+)$",
+                RegexOption.IGNORE_CASE
+            ),
+            // "search for Australian universities" (only when not a local file/contact/memory search)
+            Regex(
+                "^(?:please\\s+)?search\\s+for\\s+(.+)$",
+                RegexOption.IGNORE_CASE
+            )
+        )
+        for (regex in patterns) {
+            val match = regex.matchEntire(cleaned) ?: continue
+            val query = match.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (query.isBlank()) continue
+            // Reject compound UI actions like "open Chrome and click the first result" (not matched above anyway)
+            if (Regex("^(?:my\\s+)?(?:files?|contacts?|emails?|mails?|messages?|notes?|photos?|pdfs?|documents?|folders?)$", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(query)
+            ) {
+                continue
+            }
+            return FastPathMatch(
+                toolName = "open_app",
+                args = buildJsonObject {
+                    put("package_name", "com.android.chrome")
+                    put("search_query", query)
+                },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Search Chrome for $query"
+            )
+        }
+        return null
+    }
+
     private fun matchMemory(cleaned: String, lower: String): FastPathMatch? {
+        val correction = Regex(
+            "^(?:please\\s+)?(?:update|change|correct)\\s+my\\s+preferred\\s+(.+?)\\s+to\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).find(cleaned)
+        if (correction != null) {
+            val field = correction.groupValues[1].trim()
+            val value = correction.groupValues[2].trim()
+            return FastPathMatch(
+                toolName = "remember_fact",
+                args = buildJsonObject {
+                    put("key", "preferred_" + field.lowercase(java.util.Locale.ROOT).replace(' ', '_'))
+                    put("content", "preferred $field is $value")
+                    put("category", "preference")
+                    put("source", "voice")
+                },
+                actionCategory = ActionCategory.DEVICE_CONTROL,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Update preferred $field"
+            )
+        }
         val rememberMatch = Regex(
             "^(?:please\\s+)?remember\\s+(?:that\\s+)?(.+)$",
             RegexOption.IGNORE_CASE
@@ -727,7 +857,7 @@ object FastPathRouter {
         )
     }
 
-    private fun matchScreenControl(lower: String): FastPathMatch? {
+    private fun matchScreenControl(cleaned: String, lower: String): FastPathMatch? {
         if (Regex("^(?:read\\s+(?:the\\s+)?screen|what(?:'s| is)\\s+on\\s+(?:my|the)\\s+screen)$")
                 .matches(lower)
         ) {
@@ -738,6 +868,94 @@ object FastPathRouter {
                 riskLevel = RiskLevel.READ,
                 displaySummary = "Read current screen"
             )
+        }
+        if (Regex("^(?:please\\s+)?(?:look\\s+at\\s+(?:my|the)\\s+screen|describe\\s+(?:my|the)\\s+screen|capture\\s+(?:my|the)\\s+screen|take\\s+a?\\s*screenshot|what\\s+is\\s+in\\s+this\\s+image|what\\s+does\\s+this\\s+chart\\s+show|screen\\s+capture|screenshot)$")
+                .matches(lower)
+        ) {
+            return FastPathMatch(
+                toolName = "screen_control",
+                args = buildJsonObject {
+                    put("action", "look_at_screen")
+                    put("question", cleaned)
+                },
+                actionCategory = ActionCategory.SCREEN_STEP,
+                riskLevel = RiskLevel.READ,
+                displaySummary = "Capture & inspect screen"
+            )
+        }
+        if (Regex("^(?:please\\s+)?(?:scroll\\s+down|scroll\\s+forward|next\\s+page|swipe\\s+up)$").matches(lower)) {
+            return FastPathMatch(
+                toolName = "screen_control",
+                args = buildJsonObject { put("action", "scroll_forward") },
+                actionCategory = ActionCategory.SCREEN_STEP,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Scroll down"
+            )
+        }
+        if (Regex("^(?:please\\s+)?(?:scroll\\s+up|scroll\\s+backward|previous\\s+page|swipe\\s+down)$").matches(lower)) {
+            return FastPathMatch(
+                toolName = "screen_control",
+                args = buildJsonObject { put("action", "scroll_backward") },
+                actionCategory = ActionCategory.SCREEN_STEP,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Scroll up"
+            )
+        }
+        if (Regex("^(?:please\\s+)?(?:go\\s+back|press\\s+back|navigate\\s+back|back)$").matches(lower)) {
+            return FastPathMatch(
+                toolName = "screen_control",
+                args = buildJsonObject { put("action", "back") },
+                actionCategory = ActionCategory.SCREEN_STEP,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Go back"
+            )
+        }
+        if (Regex("^(?:please\\s+)?(?:go\\s+home|go\\s+to\\s+home|home\\s+screen|press\\s+home)$").matches(lower)) {
+            return FastPathMatch(
+                toolName = "screen_control",
+                args = buildJsonObject { put("action", "home") },
+                actionCategory = ActionCategory.SCREEN_STEP,
+                riskLevel = RiskLevel.LOW,
+                displaySummary = "Go home"
+            )
+        }
+        val tapMatch = Regex(
+            "^(?:please\\s+)?(?:tap|click|press)(?:\\s+on)?\\s+(?:the\\s+)?(.+?)(?:\\s+button)?$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (tapMatch != null) {
+            val target = tapMatch.groupValues[1].trim()
+            if (target.isNotBlank() && !Regex("\\s+(?:and|then)\\s+", RegexOption.IGNORE_CASE).containsMatchIn(target)) {
+                return FastPathMatch(
+                    toolName = "screen_control",
+                    args = buildJsonObject {
+                        put("action", "click_node")
+                        put("target", target)
+                    },
+                    actionCategory = ActionCategory.SCREEN_STEP,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Tap '$target'"
+                )
+            }
+        }
+        val typeMatch = Regex(
+            "^(?:please\\s+)?(?:type|enter)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(cleaned)
+        if (typeMatch != null) {
+            val text = typeMatch.groupValues[1].trim()
+            if (text.isNotBlank() && !Regex("\\b(?:password|pin|otp|cvv)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+                return FastPathMatch(
+                    toolName = "screen_control",
+                    args = buildJsonObject {
+                        put("action", "input_text")
+                        put("text", text)
+                    },
+                    actionCategory = ActionCategory.SCREEN_STEP,
+                    riskLevel = RiskLevel.LOW,
+                    displaySummary = "Type '${text.take(30)}'"
+                )
+            }
         }
         return null
     }
@@ -813,7 +1031,7 @@ object FastPathRouter {
                 )
             }
         }
-        if (Regex("^(?:(?:check|get|show)\\s+)?(?:my\\s+)?(?:battery|device)\\s+status$|^check\\s+(?:my\\s+)?battery$|^how\\s+much\\s+battery$").matches(lower)) {
+        if (Regex("^(?:(?:check|get|show)\\s+)?(?:my\\s+)?(?:battery|device)\\s+status$|^check\\s+(?:my\\s+)?battery$|^how\\s+much\\s+battery$|\\bbattery\\s+(?:ketli|kitni|percentage|level)\\b").containsMatchIn(lower)) {
             return FastPathMatch(
                 toolName = "plugin_device_status",
                 args = buildJsonObject {},

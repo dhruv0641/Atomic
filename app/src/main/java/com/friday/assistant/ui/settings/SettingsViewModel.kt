@@ -545,6 +545,31 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun allowAllNonSensitiveApps() {
+        viewModelScope.launch {
+            val apps = installedAppsFlow.value
+            val safePackages = apps.filterNot { it.isHardBlocked }.map { it.packageName }.toSet()
+            val blockedCount = apps.count { it.isHardBlocked }
+            settingsRepository.update { current ->
+                current.copy(
+                    screenControlAllowlist = ScreenControlPolicy.sanitizeAllowlist(
+                        current.screenControlAllowlist + safePackages
+                    )
+                )
+            }
+            val finalCount = settingsRepository.settings.first().screenControlAllowlist.size
+            statusBannerFlow.value =
+                "Allowlisted $finalCount safe apps ($blockedCount sensitive/system apps remain hard-blocked)."
+        }
+    }
+
+    fun clearAllowedApps() {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(screenControlAllowlist = emptySet()) }
+            statusBannerFlow.value = "Screen Control allowlist cleared (deny-by-default)."
+        }
+    }
+
     fun requestAddQuickSettingsTile() {
         OxygenOsGuideHelper.requestAddQuickSettingsTile(context) { status ->
             statusBannerFlow.value = when (status) {

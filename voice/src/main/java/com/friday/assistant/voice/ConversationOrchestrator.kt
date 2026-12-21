@@ -153,6 +153,12 @@ class ConversationOrchestrator @Inject constructor(
         }
     }
 
+    fun clearPrivateContext() {
+        taskExecutor.clearPrivateContext()
+        _lastRouteDecision.value = null
+        _lastModelSelection.value = null
+    }
+
     suspend fun emergencyStopAll(reason: String = "Emergency stop"): AgentTask? {
         val stopped = recoveryCoordinator.emergencyStop(activeTask.value)
         auditLogger.log(

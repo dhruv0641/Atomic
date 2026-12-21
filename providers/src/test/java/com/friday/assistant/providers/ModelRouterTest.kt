@@ -64,6 +64,18 @@ class ModelRouterTest {
     }
 
     @Test
+    fun `reserves estimated request cost before dispatch without exceeding the cap`() {
+        val (_, router, scope) = createRouterDeps()
+        try {
+            val budget = RouteBudgetConfig(dailySpendCapUsd = 0.10, monthlySpendCapUsd = 1.0)
+            assertTrue(router.reserveEstimatedCost(0.05, budget))
+            assertTrue(router.reserveEstimatedCost(0.05, budget))
+            assertFalse(router.reserveEstimatedCost(0.05, budget))
+            assertEquals(0.10, router.currentUsageSnapshot().dailyCostUsd, 0.00001)
+        } finally { scope.cancel() }
+    }
+
+    @Test
     fun `enforces strict privacy boundary, spending caps, capability matching, and circuit breakers`() {
         val (_, router, scope) = createRouterDeps()
         try {
@@ -187,6 +199,50 @@ class ModelRouterTest {
             assertTrue(validRoute.success)
             assertEquals(1, server.requestCount)
             assertEquals(CircuitState.CLOSED, router.getHealth("t_rest").circuitState)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `routes private and offline reasoning to loaded local inference backend`() {
+        val (repo, _, scope) = createRouterDeps()
+        try {
+            val fakeLocal = object : com.friday.assistant.core.intelligence.LocalInferenceBackend {
+                override val backendName = "litert-lm"
+                override val isLoaded = true
+                override val loadedModelPath = "/data/local/qwen3.litertlm"
+                override val activeBackendType = com.friday.assistant.core.intelligence.LocalBackendType.GPU
+                override suspend fun load(
+                    modelPath: String,
+                    backend: com.friday.assistant.core.intelligence.LocalBackendType,
+                    cacheDir: String
+                ) = Result.success(Unit)
+                override suspend fun generate(
+                    prompt: String,
+                    systemInstruction: String,
+                    maxOutputTokens: Int
+                ) = com.friday.assistant.core.intelligence.LocalInferenceResult.Success("ok", 10L, 20L, 1)
+                override suspend fun unload() = Unit
+                override fun close() = Unit
+            }
+            val router = ModelRouter(repo, fakeLocal)
+
+            val privateReasoning = router.selectRouteFromProviders(
+                request = RouteSelectionRequest(route = ModelRoute.COMPLEX_REASONING),
+                settings = FridaySettings(privateMode = true),
+                availableProviders = emptyList()
+            )
+            assertTrue(privateReasoning is RouteSelectionDecision.LocalSelected)
+            assertEquals("litert-lm:gpu", (privateReasoning as RouteSelectionDecision.LocalSelected).runtimeLabel)
+
+            val offlineChat = router.selectRouteFromProviders(
+                request = RouteSelectionRequest(route = ModelRoute.GENERAL_CONVERSATION, offlineOnly = true),
+                settings = FridaySettings(),
+                availableProviders = emptyList()
+            )
+            assertTrue(offlineChat is RouteSelectionDecision.LocalSelected)
+            assertEquals("litert-lm:gpu", (offlineChat as RouteSelectionDecision.LocalSelected).runtimeLabel)
         } finally {
             scope.cancel()
         }

@@ -35,9 +35,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicNone
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -115,6 +117,8 @@ fun HomeScreen(
     onOpenAccessibilitySettings: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenVision: () -> Unit = {},
+    onOpenAutomations: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -176,6 +180,12 @@ fun HomeScreen(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenAutomations) {
+                    Icon(Icons.Rounded.Schedule, contentDescription = "Automations")
+                }
+                IconButton(onClick = onOpenVision) {
+                    Icon(Icons.Rounded.DocumentScanner, contentDescription = "Read image or PDF")
+                }
                 if (conversationState.messages.isNotEmpty()) {
                     IconButton(onClick = onClearTranscript) {
                         Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear transcript")
@@ -359,7 +369,7 @@ fun HomeScreen(
             }
             val wakeChipLabel = when {
                 conversationState.isConversationActive -> "Conversation: Active"
-                wakeState.isWakeListening -> "Wake: Active"
+                wakeState.isWakeListening -> "Wake: ${uiState.settings.wakePhrase}"
                 uiState.settings.wakeWordEnabled && wakeState.isServiceRunning -> "Wake: Paused"
                 uiState.settings.wakeWordEnabled -> "Wake: Starting"
                 else -> "Wake: Off"

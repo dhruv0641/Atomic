@@ -20,6 +20,8 @@ import javax.inject.Inject
 data class MemoryUiState(
     val privateMode: Boolean = false,
     val memoryEnabled: Boolean = true,
+    val memoryLearningEnabled: Boolean = true,
+    val memoryRetentionDays: Int = 0,
     val searchQuery: String = "",
     val selectedCategory: MemoryCategory? = null,
     val items: List<MemoryItem> = emptyList(),
@@ -72,11 +74,13 @@ class MemoryViewModel @Inject constructor(
         MemoryUiState(
             privateMode = settings.privateMode,
             memoryEnabled = settings.memoryEnabled,
+            memoryLearningEnabled = settings.memoryLearningEnabled,
+            memoryRetentionDays = settings.memoryRetentionDays,
             searchQuery = controls.searchQuery,
             selectedCategory = controls.selectedCategory,
             items = filtered,
             totalCount = allItems.size,
-            exportedJson = controls.exportedJson,
+            exportedJson = if (settings.privateMode) null else controls.exportedJson,
             statusBanner = controls.statusBanner
         )
     }.stateIn(
@@ -84,6 +88,24 @@ class MemoryViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = MemoryUiState()
     )
+
+    init {
+        viewModelScope.launch {
+            var previous: Boolean? = null
+            settingsRepository.settings.collect {
+                if (previous != it.privateMode) exportedJsonFlow.value = null
+                previous = it.privateMode
+            }
+        }
+    }
+
+    fun setMemoryLearningEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.update { it.copy(memoryLearningEnabled = enabled) } }
+    }
+
+    fun setMemoryRetentionDays(days: Int) {
+        viewModelScope.launch { settingsRepository.update { it.copy(memoryRetentionDays = days.coerceIn(0, 365)) } }
+    }
 
     fun togglePrivateMode() {
         viewModelScope.launch {

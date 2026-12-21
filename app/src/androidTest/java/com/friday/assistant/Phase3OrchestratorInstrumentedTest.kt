@@ -206,6 +206,9 @@ class Phase3OrchestratorInstrumentedTest {
                         )
                     )
                 )
+                // The preceding privacy transition correctly invalidated approvals.
+                // Begin a fresh authorization epoch for this independent stop scenario.
+                authEngine.resetEmergencyStop()
                 val binding = authEngine.createBinding(
                     taskId = pendingTask.id,
                     taskRevision = 1L,

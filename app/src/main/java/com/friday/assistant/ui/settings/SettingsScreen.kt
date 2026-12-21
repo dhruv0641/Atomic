@@ -139,6 +139,7 @@ fun SettingsScreen(
     var editingProvider by remember { mutableStateOf<ProviderView?>(null) }
     var showAllowlistPicker by remember { mutableStateOf(false) }
     var showBlockedListDialog by remember { mutableStateOf(false) }
+    var showAllowAllSafeDialog by remember { mutableStateOf(false) }
     var showWipeAllDataDialog by remember { mutableStateOf(false) }
 
     var assistantNameInput by remember(uiState.settings.assistantName) {
@@ -191,6 +192,12 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 0.5 Local Intelligence (LiteRT-LM)
+        LocalIntelligenceCard()
+
+        // 0.6 Companion PC (Dell G15)
+        CompanionPcCard()
 
         // 1. AI Providers (Encrypted Keys)
         Card(
@@ -505,8 +512,9 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val computedThr = com.friday.assistant.wake.PcmAudioMath.sensitivityToThreshold(wakeSensitivityInput)
                 Text(
-                    text = "Hey Friday sensitivity: ${(wakeSensitivityInput * 100).toInt()}% (Atomic uses automatic input gain)",
+                    text = "Wake sensitivity: ${(wakeSensitivityInput * 100).toInt()}% (thr=${"%.3f".format(computedThr)}, higher = easier)",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
@@ -517,11 +525,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         viewModel.updateAssistantProfile(assistantNameInput, personalityInput)
-                        viewModel.updateWakeSettings(
-                                if (assistantNameInput.trim().equals("Atomic", ignoreCase = true) &&
-                                    wakePhraseInput.trim().equals("Hey Friday", ignoreCase = true)) "Atomic" else wakePhraseInput,
-                                wakeSensitivityInput
-                            )
+                        viewModel.updateWakeSettings(wakePhraseInput, wakeSensitivityInput)
                     }
                 ) {
                     Text("Save Assistant Profile")
@@ -619,6 +623,16 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(4.dp))
                         Text("Blocked List")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { showAllowAllSafeDialog = true }) {
+                        Text("Allow All Safe Apps")
+                    }
+                    if (uiState.settings.screenControlAllowlist.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.clearAllowedApps() }) {
+                            Text("Clear All")
+                        }
                     }
                 }
                 if (uiState.settings.screenControlAllowlist.isEmpty()) {
@@ -1093,6 +1107,32 @@ fun SettingsScreen(
                 showAllowlistPicker = false
             },
             onDismiss = { showAllowlistPicker = false }
+        )
+    }
+
+    if (showAllowAllSafeDialog) {
+        AlertDialog(
+            onDismissRequest = { showAllowAllSafeDialog = false },
+            title = { Text("Allow all non-sensitive apps?") },
+            text = {
+                Text(
+                    "Adds all installed everyday apps (like Chrome, WhatsApp, YouTube, Maps) to your Screen Control Allowlist. " +
+                        "Banking, UPI, payment, authenticator, password, permission, and Android Settings screens remain permanently blocked."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.allowAllNonSensitiveApps()
+                    showAllowAllSafeDialog = false
+                }) {
+                    Text("Allow Safe Apps")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAllowAllSafeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

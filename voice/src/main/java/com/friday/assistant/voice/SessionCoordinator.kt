@@ -17,11 +17,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -71,6 +73,10 @@ class SessionCoordinator(
         onTtsSpeakingStopped: () -> Unit,
         onSessionEnded: (errorMsg: String?) -> Unit
     ): Boolean {
+        if (settingsRepository.currentSettings().privateMode) {
+            endSession("Private Mode blocks cloud sessions")
+            return false
+        }
         val signal = sessionMutex.withLock {
             val active = isAlreadyMarkedActive() && sessionJob?.isActive == true
             if (active && connectedSignal?.isCompleted == true) {
@@ -145,7 +151,7 @@ class SessionCoordinator(
             runCatching { coordinator.disconnect() }
             speechInputEngine.stopAndAwaitCapture()
             sessionJob?.cancel()
-            withTimeoutOrNull(2_000L) { sessionJob?.join() }
+            withTimeoutOrNull(3_000L) { sessionJob?.join() }
             sessionJob = null
             connectedSignal = null
             stateMachine.transition(VoiceStage.STANDBY, reason = note)
@@ -156,10 +162,9 @@ class SessionCoordinator(
     suspend fun releaseRestProviderAudioIfNeeded() {
         speechInputEngine.stopAndAwaitCapture()
         val audio = context.getSystemService(AudioManager::class.java)
-        val bluetooth = audio.availableCommunicationDevices.any {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-        }
-        if (!bluetooth && !AudioRoutingMonitor.isTelephonyMode(audio.mode)) {
+        // An available headset is not evidence of an active voice session.
+        // REST text turns must release our communication route on every device.
+        if (!AudioRoutingMonitor.isTelephonyMode(audio.mode)) {
             audio.clearCommunicationDevice()
             audio.mode = AudioManager.MODE_NORMAL
         }
@@ -292,17 +297,19 @@ class SessionCoordinator(
             }
             if (!readySignal.isCompleted) readySignal.complete(false)
         } finally {
-            speechInputEngine.cancelAsrTurn()
-            speechOutputEngine.flushImmediate(suppressRemainingTurnAudio = false)
-            speechInputEngine.stopAndAwaitCapture()
-            sessionFocusRequest = null
-            speechOutputEngine.stopPcmLoop()
-            cancelIdleTimer()
+            withContext(NonCancellable) {
+                speechInputEngine.cancelAsrTurn()
+                speechOutputEngine.flushImmediate(suppressRemainingTurnAudio = false)
+                speechInputEngine.stopAndAwaitCapture()
+                sessionFocusRequest = null
+                speechOutputEngine.stopPcmLoop()
+                cancelIdleTimer()
 
-            focusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
-            runCatching { audioManager.clearCommunicationDevice() }
-            runCatching { audioManager.mode = previousAudioMode }
-            onSessionEnded(errorMessage)
+                focusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
+                runCatching { audioManager.clearCommunicationDevice() }
+                runCatching { audioManager.mode = previousAudioMode }
+                onSessionEnded(errorMessage)
+            }
         }
     }
 

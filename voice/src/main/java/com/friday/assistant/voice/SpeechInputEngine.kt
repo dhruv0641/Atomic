@@ -25,12 +25,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -78,6 +80,7 @@ class SpeechInputEngine(
         preRollPcm16: ShortArray = ShortArray(0),
         stripWakePrefix: Boolean = false,
         expectedWakePhrase: String? = null,
+        offlineOnly: Boolean = false,
         onPartialResult: (String) -> Unit,
         onRmsChangedDb: (Float) -> Unit,
         onReadyForSpeech: () -> Unit,
@@ -86,6 +89,7 @@ class SpeechInputEngine(
         stateMachine.updateCaptureState(AudioCaptureState.STREAMING_ASR, expectedTurnId = turnId)
         val outcome = liveAsrSession.recognizeSingleTurn(
             localeBcp47 = localeBcp47,
+            offlineOnly = offlineOnly,
             onPartialResult = { rawPartial ->
                 val cleaned = if (stripWakePrefix) {
                     WakePhrasePrefixStripper.stripIfFollowedByCommand(rawPartial, expectedWakePhrase)
@@ -127,6 +131,7 @@ class SpeechInputEngine(
         block: suspend () -> T
     ): T {
         val audioManager = context.getSystemService(AudioManager::class.java)
+        var enteredBluetoothModeForAsr = false
         val hadSessionAudio = sessionAudioMutex.withLock {
             micHeldByAsr.set(true)
             val wasActive = isSessionActive()
@@ -141,6 +146,7 @@ class SpeechInputEngine(
                     runCatching {
                         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
                         audioRoutingMonitor.routePreferredCommunicationDevice()
+                        enteredBluetoothModeForAsr = true
                     }
                 } else {
                     runCatching { audioManager.clearCommunicationDevice() }
@@ -153,18 +159,27 @@ class SpeechInputEngine(
         return try {
             block()
         } finally {
-            sessionAudioMutex.withLock {
-                micHeldByAsr.set(false)
-                if (hadSessionAudio && isSessionActive() && !isRestProvider() &&
-                    !AudioRoutingMonitor.isTelephonyMode(audioManager.mode)
-                ) {
-                    runCatching {
-                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                        audioRoutingMonitor.routePreferredCommunicationDevice()
-                        sessionFocusRequest?.let { audioManager.requestAudioFocus(it) }
-                    }
-                    if (hasRecordAudioPermission() && captureJob == null) {
-                        onRestoreCapture()
+            withContext(NonCancellable) {
+                sessionAudioMutex.withLock {
+                    micHeldByAsr.set(false)
+                    if (hadSessionAudio && isSessionActive() && !isRestProvider() &&
+                        !AudioRoutingMonitor.isTelephonyMode(audioManager.mode)
+                    ) {
+                        runCatching {
+                            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                            audioRoutingMonitor.routePreferredCommunicationDevice()
+                            sessionFocusRequest?.let { audioManager.requestAudioFocus(it) }
+                        }
+                        if (hasRecordAudioPermission() && captureJob == null) {
+                            onRestoreCapture()
+                        }
+                    } else if (enteredBluetoothModeForAsr &&
+                        !AudioRoutingMonitor.isTelephonyMode(audioManager.mode)
+                    ) {
+                        // Do not leave a Bluetooth headset stuck in SCO call mode after a REST
+                        // ASR turn completes or is interrupted.
+                        runCatching { audioManager.clearCommunicationDevice() }
+                        runCatching { audioManager.mode = sessionPreviousAudioMode }
                     }
                 }
             }
@@ -278,7 +293,7 @@ class SpeechInputEngine(
         var leaseId: Long? = null
 
         try {
-            val acquiredLeaseId = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val acquiredLeaseId = withContext(NonCancellable) {
                 val lease = audioSessionManager.acquire(
                     role = AudioClientRole.CONVERSATION_STREAM,
                     ownerTag = "SpeechInputEngineLoop"
@@ -472,6 +487,123 @@ class SpeechInputEngine(
             runCatching { vadSession?.close() }
             leaseId?.let { audioSessionManager.release(it) }
             stateMachine.updateCaptureState(AudioCaptureState.IDLE)
+        }
+    }
+
+    /**
+     * Lightweight, bounded local TTS interruption listener (D-10) so users can barge in
+     * over local fast-path and offline responses without an active cloud session.
+     * Caller cancels the coroutine as soon as TTS finishes.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun monitorLocalTtsBargeIn(
+        isTtsSpeaking: () -> Boolean,
+        playbackStartedElapsedMs: () -> Long,
+        onBargeInTriggered: suspend () -> Unit
+    ) = withContext(Dispatchers.IO) {
+        if (!hasRecordAudioPermission() || micHeldByAsr.get()) return@withContext
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        if (AudioRoutingMonitor.isTelephonyMode(audioManager.mode)) return@withContext
+
+        val minBuf = AudioRecord.getMinBufferSize(
+            CAPTURE_SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) return@withContext
+
+        val format = AudioFormat.Builder()
+            .setSampleRate(CAPTURE_SAMPLE_RATE_HZ)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .build()
+
+        var audioRecord: AudioRecord? = null
+        var aec: AcousticEchoCanceler? = null
+        var vadSession: SherpaSileroVad.Session? = null
+        var leaseId: Long? = null
+        val stopFlag = AtomicBoolean(false)
+        val localDetector = BargeInDetector()
+
+        try {
+            val lease = withContext(NonCancellable) {
+                audioSessionManager.acquire(
+                    role = AudioClientRole.CONVERSATION_STREAM,
+                    ownerTag = "LocalTtsBargeIn"
+                ) {
+                    stopFlag.set(true)
+                    runCatching {
+                        if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            audioRecord?.stop()
+                        }
+                    }
+                }
+            }
+            leaseId = lease.sessionId
+            if (!currentCoroutineContext().isActive || stopFlag.get()) return@withContext
+
+            audioRecord = AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes((minBuf * 2).coerceAtLeast(VAD_WINDOW_SIZE * 2 * 4))
+                .build()
+            if (audioRecord.state != AudioRecord.STATE_INITIALIZED) return@withContext
+
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(audioRecord.audioSessionId)?.also { it.enabled = true }
+            }
+            vadSession = sileroVad.createSession(threshold = 0.55f)
+            audioRecord.startRecording()
+
+            val window = ShortArray(VAD_WINDOW_SIZE)
+            val noiseFloorDbfs = -68.0f
+            while (currentCoroutineContext().isActive && !stopFlag.get()) {
+                val read = audioRecord.read(window, 0, window.size, AudioRecord.READ_BLOCKING)
+                if (read < 0) {
+                    if (read == AudioRecord.ERROR_DEAD_OBJECT) audioSessionManager.recordDeadObjectRecovery()
+                    break
+                }
+                if (read != VAD_WINDOW_SIZE) continue
+                if (!isTtsSpeaking()) {
+                    localDetector.reset()
+                    continue
+                }
+                val rms = PcmAudioMath.computeRmsDbfs(window, read)
+                val snrDb = (rms - noiseFloorDbfs).coerceAtLeast(0f)
+                val playStart = playbackStartedElapsedMs()
+                val elapsed = if (playStart > 0L) SystemClock.elapsedRealtime() - playStart else 0L
+                val prob = vadSession.computeProbability(PcmAudioMath.pcm16ToFloat(window, read))
+                if (localDetector.evaluateFrame(
+                        isPlaybackActive = true,
+                        elapsedSincePlaybackStartMs = elapsed,
+                        vadProbability = prob,
+                        rmsDbfs = rms,
+                        snrDb = snrDb,
+                        aecEnabled = aec?.enabled == true,
+                        isTtsPlayback = true
+                    )
+                ) {
+                    SafeLog.i(TAG, "Local TTS barge-in triggered (VAD=$prob, rms=${"%.1f".format(rms)} dBFS)")
+                    onBargeInTriggered()
+                    break
+                }
+            }
+        } catch (_: CancellationException) {
+            // Normal exit when TTS completes
+        } catch (t: Throwable) {
+            SafeLog.w(TAG, "Local TTS barge-in monitor stopped: ${t.message}")
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { aec?.release() }
+                runCatching {
+                    if (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        audioRecord.stop()
+                    }
+                    audioRecord?.release()
+                }
+                runCatching { vadSession?.close() }
+                leaseId?.let { audioSessionManager.release(it) }
+            }
         }
     }
 

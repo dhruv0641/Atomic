@@ -80,7 +80,7 @@
 ### 5. Phases 4–10
 - **Phase 4:** SAF `FileManagerTool`, email OAuth/draft/send verification, calendar conflict detection, semantic `ScreenAutomationEngine` v2, OxygenOS 17 battery/standby UX.
 - **Phase 5:** Room/SQLCipher `MIGRATION_2_3` (`MemoryRecord` categories, embeddings blob/table, task/procedural memory), hybrid search + consolidation/supersession, Private Mode strict boundary.
-- **Phase 6:** CameraX, `MediaProjection`, Accessibility semantic capture, ML Kit Text v2 (Latin + Devanagari) + Gujarati OCR evaluation, PDF text extraction, on-device PII redaction before cloud multimodal calls.
+- **Phase 6:** CameraX, one-frame `MediaProjection`, allowlisted Accessibility semantic capture, offline Tesseract en/hi/gu + ZXing (ML Kit evaluated but not initialized), isolated PDF extraction and encrypted document indexing/extractive QA, masked-image review before explicitly confirmed REST vision questions. See `docs/engineering/OCR_EVALUATION.md`, `DOCUMENT_INTELLIGENCE.md`, `VISUAL_CAPTURE.md` and `VISUAL_REDACTION.md` for measured coverage and limitations.
 - **Phase 7:** `AutomationRule` SQLCipher store, WorkManager + `AlarmManager`, triggers (`morning briefing`, `low battery`, `Wi-Fi/BT`, `PDF`, `Good night`), NL rule builder, dedup/cooldown/quiet hours.
 - **Phase 8:** SM8650 CPU/GPU/NPU probe, LiteRT-LM / `llama.cpp` / ONNX Runtime benchmark, `ResourceGovernor`, local intent/memory offline fallback.
 - **Phase 9:** Android 17 `ACCESS_LOCAL_NETWORK`, mutual-auth TLS companion protocol, Dell G15 allowlisted daemon, UI pairing.

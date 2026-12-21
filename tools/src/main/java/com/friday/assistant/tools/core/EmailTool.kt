@@ -200,20 +200,31 @@ class EmailTool @Inject constructor(
                 }
             }
 
-            context.startActivity(launchIntent)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("recipient", label)
-                    put("toEmail", toEmail)
-                    put("subject", subject)
-                    put("hasAttachment", attachmentUri != null)
-                    put("openedDraft", true)
-                    put("acceptedByProvider", false)
-                }.toString(),
-                spokenSummary = "Opened email draft to $label with subject \"$subject\". Review and tap Send in your email app."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = "email draft to $label",
+                packageName = if (launchIntent.`package` == gmailPkg) gmailPkg else null,
+                intent = launchIntent,
+                notificationId = 4215
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("recipient", label)
+                        put("toEmail", toEmail)
+                        put("subject", subject)
+                        put("hasAttachment", attachmentUri != null)
+                        put("openedDraft", true)
+                        put("acceptedByProvider", false)
+                    }.toString(),
+                    spokenSummary = "Opened email draft to $label with subject \"$subject\". Review and tap Send in your email app."
+                )
+            } else {
+                outcome.toToolResult(mapOf("recipient" to label, "toEmail" to toEmail, "subject" to subject))
+            }
         } catch (t: Throwable) {
             SafeLog.w(TAG, "Email compose handoff failed: ${t.message}")
             ToolExecutionResult(

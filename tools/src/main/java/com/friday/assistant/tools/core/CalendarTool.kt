@@ -285,17 +285,28 @@ class CalendarTool @Inject constructor(
                 putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            ToolExecutionResult(
-                success = true,
-                outputJson = buildJsonObject {
-                    put("success", true)
-                    put("openedDraft", true)
-                    put("title", title)
-                    put("conflictCount", conflicts.size)
-                }.toString(),
-                spokenSummary = "Opened calendar draft for $title."
+            val outcome = ActivityLaunchHelper.launch(
+                context = context,
+                label = "calendar draft for $title",
+                packageName = null,
+                intent = intent,
+                notificationId = 4209
             )
+            if (outcome.succeeded) {
+                ToolExecutionResult(
+                    success = true,
+                    outputJson = buildJsonObject {
+                        put("success", true)
+                        put("status", outcome.status.name)
+                        put("openedDraft", true)
+                        put("title", title)
+                        put("conflictCount", conflicts.size)
+                    }.toString(),
+                    spokenSummary = "Opened calendar draft for $title."
+                )
+            } else {
+                outcome.toToolResult(mapOf("title" to title))
+            }
         }.getOrElse { t ->
             ToolExecutionResult(
                 success = false,
